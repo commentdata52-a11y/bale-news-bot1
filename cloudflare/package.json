@@ -1,0 +1,15 @@
+{
+  "name": "rasadefori-cloudflare",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/editorial.test.js",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "fast-xml-parser": "^5.3.8"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}
