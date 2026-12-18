@@ -5,7 +5,7 @@ import {readFile} from "node:fs/promises";
 const source=(await readFile(new URL("../src/worker.js",import.meta.url),"utf8"))
  .replace('import { DurableObject } from "cloudflare:workers";','class DurableObject {}')
  .replace('import { XMLParser } from "fast-xml-parser";','class XMLParser {}');
-const {score,format,rssMedia,telegramMedia,mediaList,send,memberStatus,memberReply,handlePrivateUpdate}=await import("data:text/javascript;base64,"+Buffer.from(source).toString("base64"));
+const {trialOpen,score,format,rssMedia,telegramMedia,mediaList,send,memberStatus,memberReply,handlePrivateUpdate}=await import("data:text/javascript;base64,"+Buffer.from(source).toString("base64"));
 test("editorial exclusions and priority",()=>{
  assert.equal(score("تعطیلی مدارس به دلیل بارش برف",""),0);
  assert.equal(score("تیم ملی فوتبال ایران",""),0);
@@ -76,4 +76,11 @@ test("private bot rechecks membership and fails closed",async()=>{
   await handlePrivateUpdate(env,{message:{from:{id:123},chat:{id:456,type:"group"},text:"/start"}});
   assert.equal(calls.length,0);
  }finally{globalThis.fetch=old;}
+});
+
+test("24 hour publishing window stops at deadline",()=>{
+ const end=Date.parse("2026-12-19T10:45:18Z");
+ assert.equal(trialOpen(end-1),true);
+ assert.equal(trialOpen(end),false);
+ assert.equal(trialOpen(end+1),false);
 });
