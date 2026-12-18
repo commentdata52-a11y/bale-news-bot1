@@ -21,7 +21,11 @@ const CHANNELS=[
  ["ایرنا","irna_1313"],
  ["ایسنا","isna94"],
  ["مهر","mehrnews"],
- ["تسنیم","Tasnimnews"]
+ ["تسنیم","Tasnimnews"],
+ ["الجزیره انگلیسی","AJENews_Official","en"],
+ ["فرانس ۲۴ انگلیسی","france24_en","en"],
+ ["راشاتودی انگلیسی","rtnews","en"],
+ ["تی‌آرتی ورلد","trtworld","en"]
 ];
 const TOPICS=["حمله نظامی|حمله موشکی|حمله هوایی|پدافند|آتش بس|جنگ|حمله سایبری|نیروی دریایی|نیروهای مسلح|امنیت ملی|تنگه هرمز|محاصره دریایی","آمریکا|اسرائیل|فلسطین|غزه|لبنان|یمن|روسیه|اوکراین|چین|سازمان ملل|وزیر خارجه|وزارت خارجه|مذاکرات|تحریم|آژانس بین المللی","رئیس جمهور|رهبر انقلاب|رئیس مجلس|مجلس شورای اسلامی|هیئت دولت|هیات دولت|شورای عالی امنیت ملی|سخنگوی دولت|وزیر کشور|انتخابات|استیضاح|رئیس قوه قضاییه","قیمت دلار|نرخ ارز|قیمت بنزین|بنزین|یارانه|کالابرگ|تورم|حقوق کارمندان|حقوق بازنشستگان|حداقل دستمزد|بانک مرکزی|بودجه|صادرات نفت|قطعی برق|قیمت سوخت","تعطیلی مدارس|تعطیلی ادارات|آموزش غیرحضوری|امتحانات|وزارت بهداشت|آلودگی هوا|اینترنت","صداوسیما|رسانه ملی|فضای مجازی|شبکه های اجتماعی"];
 const EXCLUDED="ورزشی|فوتبال|فوتسال|والیبال|بسکتبال|کشتی آزاد|کشتی فرنگی|تیم ملی|لیگ برتر|جام جهانی|المپیک|پرسپولیس|باشگاه استقلال|قهرمانی جهان|تنیس|کاراته|تکواندو|حوادث|تصادف|سانحه رانندگی|سانحه هوایی|آتش سوزی|غرق شد|غرق شدن|قتل|سرقت|نزاع|مسمومیت|سقوط خودرو|ریزش ساختمان|آواربرداری|حادثه رانندگی|حادثه کار|هواشناسی|بارش|بارندگی|برودت هوا|کاهش دما|افزایش دما|وزش باد|کولاک|یخبندان|زلزله|زمین لرزه|سیلاب|سیل|طوفان|توفان|گرد و غبار|مه گرفتگی|سامانه بارشی|هشدار جوی";
@@ -97,8 +101,65 @@ function telegramMedia(chunk,base){
 }
 async function fetchText(url){const r=await fetch(url,{headers:{"User-Agent":"RasadeforiNews/1.0"},signal:AbortSignal.timeout(10000)});if(!r.ok)throw Error("HTTP "+r.status);const s=await r.text();if(s.length>1500000)throw Error("Feed too large");return s;}
 async function rss(name,url){try{const doc=parser.parse(await fetchText(url));const entries=arr(doc?.rss?.channel?.item??doc?.feed?.entry);return entries.slice(0,35).map(e=>({title:clean(val(e.title)),body:clean(val(e.description??e.summary??e["content:encoded"]??e.content)),link:val(arr(e.link)[0]),media:rssMedia(e,url),stamp:Date.parse(val(e.pubDate??e.published??e.updated))/1000,name}));}catch{console.log("RSS unavailable:",name);return [];}}
-async function channel(name,id){try{const html=await fetchText("https://t.me/s/"+id);const blocks=html.split(/<div\b(?=[^>]*\bdata-post=")[^>]*>/gi);const ids=[...html.matchAll(/<div\b(?=[^>]*\bdata-post=")[^>]*\bdata-post="([^"]+)"[^>]*>/gi)];const result=[];for(let i=1;i<blocks.length;i++){const post=ids[i-1]?.[1]??"";if(!post.toLowerCase().startsWith(id.toLowerCase()+"/"))continue;const chunk=blocks[i];const date=chunk.match(/<time\b[^>]*datetime="([^"]+)"/i)?.[1];const text=chunk.match(/<div\b[^>]*class="[^"]*\btgme_widget_message_text\b[^"]*"[^>]*>([\s\S]*?)<\/div>/i)?.[1];if(!date||!text)continue;const lines=clean(text).split("\n").map(x=>x.trim()).filter(x=>x&&!/^[@#]|^https?:/u.test(x));if(lines[0])result.push({title:lines[0],body:lines.slice(1).join("\n"),link:"https://t.me/"+post,media:telegramMedia(chunk,"https://t.me/"+post),stamp:Date.parse(date)/1000,name});}return result.slice(-25);}catch{console.log("Public channel unavailable:",name);return [];}}
+async function channel(name,id,lang="fa"){try{const html=await fetchText("https://t.me/s/"+id);const blocks=html.split(/<div\b(?=[^>]*\bdata-post=")[^>]*>/gi);const ids=[...html.matchAll(/<div\b(?=[^>]*\bdata-post=")[^>]*\bdata-post="([^"]+)"[^>]*>/gi)];const result=[];for(let i=1;i<blocks.length;i++){const post=ids[i-1]?.[1]??"";if(!post.toLowerCase().startsWith(id.toLowerCase()+"/"))continue;const chunk=blocks[i];const date=chunk.match(/<time\b[^>]*datetime="([^"]+)"/i)?.[1];const text=chunk.match(/<div\b[^>]*class="[^"]*\btgme_widget_message_text\b[^"]*"[^>]*>([\s\S]*?)<\/div>/i)?.[1];if(!date||!text)continue;const lines=clean(text).split("\n").map(x=>x.trim()).filter(x=>x&&!/^[@#]|^https?:/u.test(x));if(lines[0])result.push({title:lines[0],body:lines.slice(1).join("\n"),link:"https://t.me/"+post,media:telegramMedia(chunk,"https://t.me/"+post),stamp:Date.parse(date)/1000,name,lang});}return result.slice(-25);}catch{console.log("Public channel unavailable:",name);return [];}}
 async function sha(s){return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s))),x=>x.toString(16).padStart(2,"0")).join("");}
+// Translation is deliberately fail-closed. Only public headline/excerpt is sent to AI.
+const FOREIGN_TOPIC=/\b(iran|iranian|tehran|hormuz|israel|israeli|gaza|palestin\w*|lebanon|hezbollah|yemen|houthi\w*|syria|iraq|qatar|saudi|ukrain\w*|russia\w*|china|trump|washington|pentagon|nuclear|sanction\w*|ceasefire|missile\w*|military|diplomac\w*|oil|opec|tariff\w*|central bank|united nations)\b/i;
+const FOREIGN_SKIP=/\b(football|soccer|basketball|tennis|premier league|world cup|olympic\w*|sports|horoscope|celebrity|daily news brief)\b/i;
+function isPersian(s){
+ const t=String(s??"");const ar=(t.match(/[\u0600-\u06ff]/g)||[]).length,latin=(t.match(/[A-Za-z]/g)||[]).length;
+ return ar>=12&&ar>latin*2;
+}
+function numericClaims(s){
+ return (String(s??"").replace(/[۰-۹]/g,c=>String(c.charCodeAt(0)-1776)).replace(/[٠-٩]/g,c=>String(c.charCodeAt(0)-1632)).replace(/(?<=\d)[,٬](?=\d{3}\b)/g,"").match(/\d+(?:[.٫]\d+)?/g)||[]).map(x=>x.replace("٫",".")).sort().join("|");
+}
+async function translatePart(env,text,lang){
+ const input=plain(text);if(!input)return "";
+ if(!env.AI)throw Error("translation unavailable");
+ const result=await env.AI.run("@cf/meta/m2m100-1.2b",{text:input,source_lang:lang,target_lang:"fa"});
+ const output=plain(result?.translated_text??result?.translation_text??"");
+ if(!isPersian(output)||numericClaims(input)!==numericClaims(output))throw Error("translation validation failed");
+ return output;
+}
+function boundedExcerpt(text,limit){
+ const v=plain(text);if(v.length<=limit)return v;
+ const sentences=v.match(/[^.!?]+[.!?]+/g)||[];
+ let out="";for(const part of sentences){if((out+part).length>limit)break;out+=part;}
+ return out.trim();
+}
+function compareCoverage(x,others){
+ const a=words(x.title),nums=numericClaims(x.title);
+ return [...new Set(others.filter(y=>y.name!==x.name&&Math.abs(y.stamp-x.stamp)<=4500&&numericClaims(y.title)===nums&&similar(a,words(y.title))).map(y=>y.name))];
+}
+function foreignFormat(x){
+ const msg=format(x.title,x.body);
+ if(!msg)return "";
+ // Similar coverage is not independent verification. Attribute the original report;
+ // until primary evidence is actually verified, keep the uncertainty label.
+ return msg.replace(/^🔘/u,"🔘"+x.name+" گزارش داد: ").replace("\n@Rasadefori","\n⭐ تایید نشده\n@Rasadefori");
+}
+async function prepareForeign(env,storage,items,stats){
+ const output=[];let newCalls=0;
+ const candidates=items.filter(x=>FOREIGN_TOPIC.test(x.title+" "+x.body)&&!FOREIGN_SKIP.test(x.title)).sort((a,b)=>b.stamp-a.stamp).slice(0,20);
+ for(const x of candidates){
+  const k="translation:"+await sha(x.link+"|"+x.title);
+  try{
+   let cached=await storage.get(k);
+   if(!cached){
+    if(newCalls>=6)continue;newCalls++;
+    const rawTitle=plain(x.title);if(rawTitle.length>480)continue;
+    const rawBody=boundedExcerpt(x.body,600);
+    const title=await translatePart(env,rawTitle,x.lang);
+    const body=rawBody?await translatePart(env,rawBody,x.lang):"";
+    cached={title,body,at:Date.now()};
+    await storage.put(k,cached);
+   }
+   output.push({...x,title:cached.title,body:cached.body,foreign:true});
+  }catch{stats.translation_failed++;}
+ }
+ stats.translated=output.length;
+ return output;
+}
 async function baleRequest(env,method,body){
  const r=await fetch("https://tapi.bale.ai/bot"+env.BALE_TOKEN+"/"+method,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),signal:AbortSignal.timeout(20000)});
  let res;try{res=await r.json();}catch{}
@@ -205,8 +266,14 @@ export class NewsEngine extends DurableObject {
   const results=[];
   for(let i=0;i<tasks.length;i+=5)results.push(...await Promise.all(tasks.slice(i,i+5).map(run=>run())));
   const fresh=results.flat().filter(x=>x.stamp>=now-4500&&x.stamp<=now+300&&/^https?:\/\//.test(x.link));
-  const ranked=fresh.map(x=>({...x,points:score(x.title,x.body)})).filter(x=>x.points>=7).sort((a,b)=>b.points-a.points||b.stamp-a.stamp);
-  const stats={sources:results.map(x=>x.length),source_counts:[...FEEDS,...CHANNELS].map((x,i)=>({name:x[0],type:i<FEEDS.length?"rss":"channel",count:results[i]?.length??0})),fetched:results.flat().length,fresh:fresh.length,qualified:ranked.length,duplicates:0,filtered:0,urgent_hold:0};
+  const domestic=fresh.filter(x=>!x.lang||x.lang==="fa");
+  const foreign=fresh.filter(x=>x.lang&&x.lang!=="fa");
+  const translationStats={foreign_received:foreign.length,translated:0,translation_failed:0,corroborated:0,unverified:0};
+  const translated=await prepareForeign(this.env,this.ctx.storage,foreign,translationStats);
+  const pool=[...domestic,...translated];
+  for(const x of translated){x.corroboration=compareCoverage(x,pool);if(x.corroboration.length)translationStats.corroborated++;translationStats.unverified++;}
+  const ranked=pool.map(x=>({...x,points:score(x.title,x.body)})).filter(x=>x.points>=7).sort((a,b)=>b.points-a.points||b.stamp-a.stamp);
+  const stats={...translationStats,sources:results.map(x=>x.length),source_counts:[...FEEDS,...CHANNELS].map((x,i)=>({name:x[0],type:i<FEEDS.length?"rss":"channel",count:results[i]?.length??0})),fetched:results.flat().length,fresh:fresh.length,qualified:ranked.length,duplicates:0,filtered:0,urgent_hold:0};
   await this.ctx.storage.put("cycle_status",{at:new Date().toISOString(),stage:"ranked",...stats});
   let published=0;
   for(const x of ranked){
@@ -214,7 +281,7 @@ export class NewsEngine extends DurableObject {
    if(Date.now()/1000-(state.urgent_at??0)<900&&x.points<14){stats.urgent_hold++;continue;}
    const sig=words(x.title);
    if(recent.some(y=>similar(sig,new Set(y.words)))){stats.duplicates++;continue;}
-   const msg=format(x.title,x.body);if(!msg){stats.filtered++;continue;}
+   const msg=x.foreign?foreignFormat(x):format(x.title,x.body);if(!msg){stats.filtered++;continue;}
    const keys=await Promise.all([sha(x.link),sha(x.title.replaceAll("ي","ی").replaceAll("ك","ک").toLowerCase().replace(/[^\p{L}\p{N}_]/gu,"")),sha(norm(x.title))]);
    if(keys.some(k=>known.has(k))){stats.duplicates++;continue;}
    if(!trialOpen())break;
@@ -232,8 +299,8 @@ export class NewsEngine extends DurableObject {
   return {status:"ok",published,...stats};
  }
 }
-export {trialOpen,score,format,rssMedia,telegramMedia,mediaList,send,memberStatus,memberReply,handlePrivateUpdate};
+export {trialOpen,score,format,foreignFormat,compareCoverage,translatePart,isPersian,rssMedia,telegramMedia,mediaList,send,memberStatus,memberReply,handlePrivateUpdate};
 export default {
  async scheduled(controller,env,ctx){ctx.waitUntil((async()=>{const r=await env.NEWS_ENGINE.get(env.NEWS_ENGINE.idFromName("primary")).fetch("https://internal/run");if(!r.ok)throw Error("News cycle failed");console.log(await r.text());})());ctx.waitUntil((async()=>{try{const r=await env.NEWS_ENGINE.get(env.NEWS_ENGINE.idFromName("membership")).fetch("https://internal/members");console.log("Membership cycle",await r.text());}catch{console.log("Membership cycle unavailable");}})());},
- async fetch(request,env){if(new URL(request.url).pathname==="/status"){try{const r=await env.NEWS_ENGINE.get(env.NEWS_ENGINE.idFromName("primary")).fetch("https://internal/status");return new Response(r.body,{status:r.status,headers:{"Content-Type":"application/json","Cache-Control":"no-store"}});}catch{return Response.json({status:"diagnostic_unavailable"},{status:503});}}return Response.json({service:"Rasadefori",schedule:"every minute",max_per_cycle:5,publication_until:TRIAL_END,publication_window:trialOpen()?"open":"ended",max_video_mb:50,media:["photo","video"],media_fallback:"text",membership_required:true});}
+ async fetch(request,env){if(new URL(request.url).pathname==="/status"){try{const r=await env.NEWS_ENGINE.get(env.NEWS_ENGINE.idFromName("primary")).fetch("https://internal/status");return new Response(r.body,{status:r.status,headers:{"Content-Type":"application/json","Cache-Control":"no-store"}});}catch{return Response.json({status:"diagnostic_unavailable"},{status:503});}}return Response.json({service:"Rasadefori",schedule:"every minute",max_per_cycle:5,publication_until:TRIAL_END,publication_window:trialOpen()?"open":"ended",max_video_mb:50,foreign_translation:"fa",foreign_verification:"corroboration_check_unverified_label",media:["photo","video"],media_fallback:"text",membership_required:true});}
 };
