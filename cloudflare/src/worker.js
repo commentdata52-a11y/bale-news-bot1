@@ -6,7 +6,13 @@ const TRIAL_END = "2026-12-19T10:45:18Z";
 const trialOpen = (now=Date.now()) => now < Date.parse(TRIAL_END);
 const FEEDS = [
  ["مهر","https://www.mehrnews.com/rss"],["ایسنا","https://www.isna.ir/rss"],
- ["ایرنا","https://www.irna.ir/rss"],["تسنیم","https://www.tasnimnews.ir/fa/rss/feed/0/0/8/1/TopStories"]
+ ["ایرنا","https://www.irna.ir/rss"],["تسنیم","https://www.tasnimnews.ir/fa/rss/feed/0/0/8/1/TopStories"],
+ ["خبرگزاری صداوسیما","https://www.irib-news.ir/fa/rss/allnews"],
+ ["باشگاه خبرنگاران جوان","https://www.yjc.ir/fa/rss/allnews"],
+ ["فارس","https://farsnews.ir/rss"],
+ ["خبرآنلاین","https://www.khabaronline.ir/rss"],
+ ["تابناک","https://www.tabnak.ir/fa/rss/allnews"],
+ ["عصر ایران","https://www.asriran.com/fa/rss/allnews"]
 ];
 const CHANNELS=[["مهر","mehrnews"],["تسنیم","Tasnimnews"]];
 const TOPICS=["حمله نظامی|حمله موشکی|حمله هوایی|پدافند|آتش بس|جنگ|حمله سایبری|نیروی دریایی|نیروهای مسلح|امنیت ملی|تنگه هرمز|محاصره دریایی","آمریکا|اسرائیل|فلسطین|غزه|لبنان|یمن|روسیه|اوکراین|چین|سازمان ملل|وزیر خارجه|وزارت خارجه|مذاکرات|تحریم|آژانس بین المللی","رئیس جمهور|رهبر انقلاب|رئیس مجلس|مجلس شورای اسلامی|هیئت دولت|هیات دولت|شورای عالی امنیت ملی|سخنگوی دولت|وزیر کشور|انتخابات|استیضاح|رئیس قوه قضاییه","قیمت دلار|نرخ ارز|قیمت بنزین|بنزین|یارانه|کالابرگ|تورم|حقوق کارمندان|حقوق بازنشستگان|حداقل دستمزد|بانک مرکزی|بودجه|صادرات نفت|قطعی برق|قیمت سوخت","تعطیلی مدارس|تعطیلی ادارات|آموزش غیرحضوری|امتحانات|وزارت بهداشت|آلودگی هوا|اینترنت","صداوسیما|رسانه ملی|فضای مجازی|شبکه های اجتماعی"];
@@ -186,10 +192,13 @@ export class NewsEngine extends DurableObject {
   const now=Date.now()/1000;
   let recent=(state.recent??[]).filter(x=>x.at>=now-43200);
   const known=new Set(state.keys??[]);
-  const results=await Promise.all([...FEEDS.map(x=>rss(...x)),...CHANNELS.map(x=>channel(...x))]);
+  const tasks=[...FEEDS.map(x=>()=>rss(...x)),...CHANNELS.map(x=>()=>channel(...x))];
+  // Limit simultaneous feed requests to avoid exceeding Worker connection limits.
+  const results=[];
+  for(let i=0;i<tasks.length;i+=5)results.push(...await Promise.all(tasks.slice(i,i+5).map(run=>run())));
   const fresh=results.flat().filter(x=>x.stamp>=now-4500&&x.stamp<=now+300&&/^https?:\/\//.test(x.link));
   const ranked=fresh.map(x=>({...x,points:score(x.title,x.body)})).filter(x=>x.points>=7).sort((a,b)=>b.points-a.points||b.stamp-a.stamp);
-  const stats={sources:results.map(x=>x.length),fetched:results.flat().length,fresh:fresh.length,qualified:ranked.length,duplicates:0,filtered:0,urgent_hold:0};
+  const stats={sources:results.map(x=>x.length),source_counts:[...FEEDS,...CHANNELS].map((x,i)=>({name:x[0],type:i<FEEDS.length?"rss":"channel",count:results[i]?.length??0})),fetched:results.flat().length,fresh:fresh.length,qualified:ranked.length,duplicates:0,filtered:0,urgent_hold:0};
   await this.ctx.storage.put("cycle_status",{at:new Date().toISOString(),stage:"ranked",...stats});
   let published=0;
   for(const x of ranked){
