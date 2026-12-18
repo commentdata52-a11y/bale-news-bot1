@@ -5,7 +5,7 @@ import {readFile} from "node:fs/promises";
 const source=(await readFile(new URL("../src/worker.js",import.meta.url),"utf8"))
  .replace('import { DurableObject } from "cloudflare:workers";','class DurableObject {}')
  .replace('import { XMLParser } from "fast-xml-parser";','class XMLParser {}');
-const {score,format,rssMedia,telegramMedia,mediaList,send}=await import("data:text/javascript;base64,"+Buffer.from(source).toString("base64"));
+const {score,format,rssMedia,telegramMedia,mediaList,send,memberStatus,memberReply,handlePrivateUpdate}=await import("data:text/javascript;base64,"+Buffer.from(source).toString("base64"));
 test("editorial exclusions and priority",()=>{
  assert.equal(score("تعطیلی مدارس به دلیل بارش برف",""),0);
  assert.equal(score("تیم ملی فوتبال ایران",""),0);
@@ -45,5 +45,35 @@ test("media captions, explicit rejection fallback, no ambiguous retry",async()=>
   globalThis.fetch=async(url)=>{calls.push(url.split("/").pop());throw Error("timeout");};
   await assert.rejects(send(env,"caption",[{kind:"photo",url:"https://news.example.org/p.jpg"}]));
   assert.equal(calls.length,1);
+ }finally{globalThis.fetch=old;}
+});
+
+test("membership status and join gate",()=>{
+ const env={BALE_CHAT_ID:"@78900000"};
+ for(const status of ["creator","administrator","member"])assert.equal(memberStatus({status}),true);
+ for(const status of ["left","kicked"])assert.equal(memberStatus({status}),false);
+ assert.equal(memberStatus({status:"restricted",is_member:false}),false);
+ assert.equal(memberStatus(undefined),null);
+ assert.equal(memberReply(false,env).reply_markup.inline_keyboard[0][0].url,"https://ble.ir/78900000");
+ assert.equal(memberReply(false,env).reply_markup.inline_keyboard[1][0].callback_data,"check_membership");
+ assert.equal(memberReply(true,env).reply_markup.inline_keyboard[1][0].callback_data,"latest_news");
+});
+test("private bot rechecks membership and fails closed",async()=>{
+ const old=globalThis.fetch,calls=[];
+ const env={BALE_TOKEN:"test-only",BALE_CHAT_ID:"@78900000"};
+ const update={message:{from:{id:123},chat:{id:123,type:"private"},text:"/start"}};
+ try{
+  globalThis.fetch=async(url,opt)=>{calls.push([url.split("/").pop(),JSON.parse(opt.body)]);return Response.json({ok:true,result:{status:"left"}});};
+  await handlePrivateUpdate(env,update);
+  assert.equal(calls[0][0],"getChatMember");
+  assert.equal(calls[1][0],"sendMessage");
+  assert.match(calls[1][1].text,/ابتدا عضو/);
+  calls.length=0;
+  globalThis.fetch=async(url,opt)=>{calls.push([url.split("/").pop(),JSON.parse(opt.body)]);return calls.length===1?Response.json({ok:false},{status:403}):Response.json({ok:true});};
+  await handlePrivateUpdate(env,update);
+  assert.match(calls[1][1].text,/بررسی عضویت ممکن نیست/);
+  calls.length=0;
+  await handlePrivateUpdate(env,{message:{from:{id:123},chat:{id:456,type:"group"},text:"/start"}});
+  assert.equal(calls.length,0);
  }finally{globalThis.fetch=old;}
 });
