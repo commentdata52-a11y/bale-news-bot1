@@ -5,7 +5,7 @@ import {readFile} from "node:fs/promises";
 const source=(await readFile(new URL("../src/worker.js",import.meta.url),"utf8"))
  .replace('import { DurableObject } from "cloudflare:workers";','class DurableObject {}')
  .replace('import { XMLParser } from "fast-xml-parser";','class XMLParser {}');
-const {trialOpen,score,format,foreignFormat,compareCoverage,translatePart,isPersian,rssMedia,telegramMedia,mediaList,send,memberStatus,memberReply,handlePrivateUpdate}=await import("data:text/javascript;base64,"+Buffer.from(source).toString("base64"));
+const {needsWatermark,trialOpen,score,format,foreignFormat,compareCoverage,translatePart,isPersian,rssMedia,telegramMedia,mediaList,send,memberStatus,memberReply,handlePrivateUpdate}=await import("data:text/javascript;base64,"+Buffer.from(source).toString("base64"));
 test("editorial exclusions and priority",()=>{
  assert.equal(score("تعطیلی مدارس به دلیل بارش برف",""),0);
  assert.equal(score("تیم ملی فوتبال ایران",""),0);
@@ -98,4 +98,31 @@ test("translation requires Persian and preserves numeric claims",async()=>{
  assert.equal(isPersian("Iran says talks start tomorrow"),false);
  await assert.rejects(translatePart(env,"Iran said talks start on day 22.","en"));
  await assert.rejects(translatePart({},"Iran says talks begin.","en"));
+});
+
+test("watermark only for translated reports without matching monitored coverage",()=>{
+ assert.equal(needsWatermark({foreign:true,corroboration:[]}),true);
+ assert.equal(needsWatermark({foreign:true,corroboration:["ایرنا"]}),false);
+ assert.equal(needsWatermark({foreign:false,corroboration:[]}),false);
+ assert.equal(needsWatermark({foreign:true}),false);
+});
+test("watermarked photo is uploaded with original caption; missing binding falls back to text",async()=>{
+ const old=globalThis.fetch,calls=[],overlays=[];
+ const chain={transform:()=>chain,draw:(text,options)=>{overlays.push([text,options]);return chain;},output:async()=>({response:()=>new Response(new Uint8Array([1,2,3]),{headers:{"Content-Type":"image/jpeg"}})})};
+ const env={BALE_TOKEN:"test-only",BALE_CHAT_ID:"@test",IMAGES:{input:()=>chain,text:(s,o)=>({s,o})}};
+ try{
+  globalThis.fetch=async(url,opt)=>{
+   calls.push([url,opt]);
+   if(url==="https://news.example.org/p.jpg")return new Response(new Uint8Array([1,2,3]),{headers:{"Content-Type":"image/jpeg"}});
+   return Response.json({ok:true});
+  };
+  assert.equal(await send(env,"caption",[{kind:"photo",url:"https://news.example.org/p.jpg"}],true),"watermarked_photo");
+  assert.equal(overlays[1][0].s,"@rasadefori");
+  assert.equal(calls[1][1].body.get("caption"),"caption");
+  assert.equal(calls[1][1].body.get("photo").name,"rasadefori.jpg");
+  calls.length=0;
+  assert.equal(await send({BALE_TOKEN:"test-only",BALE_CHAT_ID:"@test"},"caption",[{kind:"photo",url:"https://news.example.org/p.jpg"}],true),"text");
+  assert.equal(calls.length,1);
+  assert.match(calls[0][0],/sendMessage$/);
+ }finally{globalThis.fetch=old;}
 });
