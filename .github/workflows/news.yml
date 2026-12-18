@@ -1,4 +1,4 @@
-name: Bale news every five minutes
+name: Rasadefori live news publisher
 on:
   push:
     paths:
