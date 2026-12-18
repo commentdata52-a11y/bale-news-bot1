@@ -8,7 +8,6 @@ keep_vars = true
 crons = ["* * * * *"]
 
 [vars]
-PUBLISH_ENABLED = "no"
 BALE_CHAT_ID = "@78900000"
 
 [durable_objects]
