@@ -289,22 +289,28 @@ def run_once(token,chat):
     with ThreadPoolExecutor(max_workers=6) as pool:
         futures=[pool.submit(fn,k,v) for fn,k,v in tasks]
         items=[x for f in futures for x in f.result()]
-    now=time.time()
-    item=choose(items,state,now)
-    if not item:
-        print("No sufficiently important recent unsent news.")
-        return
-    points,stamp,title,body,source,link,keys,sig,tags=item
-    message=format_news(title,body,tags,points>=14 and now-stamp<=20*60)
-    send(token,chat,message)
-    state["keys"]=(state.get("keys",[])+keys)[-6000:]
-    state["recent"]=([x for x in state.get("recent",[]) if x["at"]>=now-12*3600]+[{"at":now,"words":sorted(sig)}])[-350:]
-    if points>=14:
-        state["urgent_at"]=now
-    tmp=STATE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state,ensure_ascii=False,indent=2))
-    tmp.replace(STATE)
-    print("News accepted by Bale. Priority:",points)
+    published=0
+    for _ in range(5):
+        now=time.time()
+        item=choose(items,state,now)
+        if not item:
+            break
+        points,stamp,title,body,source,link,keys,sig,tags=item
+        message=format_news(title,body,tags,points>=14 and now-stamp<=20*60)
+        send(token,chat,message)
+        state["keys"]=(state.get("keys",[])+keys)[-6000:]
+        state["recent"]=([x for x in state.get("recent",[]) if x["at"]>=now-12*3600]+[{"at":now,"words":sorted(sig)}])[-350:]
+        if points>=14:
+            state["urgent_at"]=now
+        tmp=STATE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state,ensure_ascii=False,indent=2))
+        tmp.replace(STATE)
+        published+=1
+        print("News accepted by Bale. Priority:",points, "Batch:",published)
+        if published<5:
+            time.sleep(2)
+    print("Batch finished. Published:",published)
+
 
 def main():
     token=os.environ.get("BALE_TOKEN","").strip()
@@ -326,7 +332,7 @@ def main():
             run_once(token,chat)
         except (Exception,SystemExit):
             print("Polling cycle failed; retrying on next interval.")
-        time.sleep(max(1,30-(time.monotonic()-start)))
+        time.sleep(max(1,60-(time.monotonic()-start)))
 
 if __name__=="__main__":
     main()
