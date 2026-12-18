@@ -1,0 +1,71 @@
+name: One requested channel sample
+on:
+  push:
+    paths:
+      - '.github/workflows/sample-20261218.yml'
+permissions:
+  contents: read
+jobs:
+  sample:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      BALE_TOKEN: ${{ secrets.BALE_TOKEN }}
+    steps:
+      - name: Send one editorial sample
+        run: |
+          python -m pip install --quiet requests pillow
+          python - <<'PY'
+          import os, io, requests
+          from PIL import Image, ImageDraw, ImageFont
+          from html.parser import HTMLParser
+          class Meta(HTMLParser):
+              image = None
+              def handle_starttag(self, tag, attrs):
+                  a = dict(attrs)
+                  if tag == 'meta' and a.get('property') == 'og:image':
+                      self.image = a.get('content')
+          article = 'https://www.foxnews.com/world/washington-ramps-high-level-planning-possible-military-operation-cuba-report'
+          caption = '🔘سی‌ان‌ان به نقل از چند مقام فعلی و سابق آمریکا گزارش داد که *برنامه‌ریزی برای عملیات احتمالی آمریکا در کوبا در جریان است*؛ هدف و زمان‌بندی آن هنوز مشخص نیست و پنتاگون نیز این گزارش را تأیید نکرده است.\n⭐ تایید نشده\n@Rasadefori'
+          token = os.environ.get('BALE_TOKEN','').strip()
+          if not token:
+              raise SystemExit('Missing bot secret.')
+          base = 'https://tapi.bale.ai/bot'+token+'/'
+          image = None
+          try:
+              p=Meta()
+              r=requests.get(article,timeout=12,headers={'User-Agent':'Mozilla/5.0'});r.raise_for_status();p.feed(r.text)
+              if p.image and p.image.startswith('https://'):
+                  r=requests.get(p.image,timeout=12);r.raise_for_status()
+                  if len(r.content)<=8*1024*1024:
+                      im=Image.open(io.BytesIO(r.content)).convert('RGB');im.thumbnail((1080,1080))
+                      w,h=im.size
+                      if w>=300 and h>=150:
+                          canvas=Image.new('RGB',(w,h+68),'#08374f');canvas.paste(im,(0,0))
+                          draw=ImageDraw.Draw(canvas)
+                          font=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',max(19,min(30,w//24)))
+                          small=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',14)
+                          draw.rectangle((0,h,w,h+3),fill='#e8bd70')
+                          draw.text((12,h+12),'Fox News / article image',font=small,fill='#ffffff')
+                          draw.text((w-15,h+38),'@rasadefori',font=font,fill='#ffe1a0',anchor='rm')
+                          image=io.BytesIO();canvas.save(image,format='JPEG',quality=86);image.seek(0)
+          except Exception:
+              image=None
+          try:
+              if image is not None:
+                  r=requests.post(base+'sendPhoto',data={'chat_id':'@78900000','caption':caption},files={'photo':('rasadefori.jpg',image,'image/jpeg')},timeout=30)
+                  d=r.json()
+                  if r.ok and d.get('ok'):
+                      print('Bale accepted ONE photo sample.');raise SystemExit(0)
+                  if not (r.status_code in (400,413,415,422) and d.get('ok') is False):
+                      raise SystemExit('Photo delivery not confirmed; no duplicate retry.')
+              r=requests.post(base+'sendMessage',json={'chat_id':'@78900000','text':caption},timeout=25)
+              d=r.json()
+              if r.ok and d.get('ok'):
+                  print('Bale accepted ONE text sample; photo unavailable.')
+              else:
+                  raise SystemExit('Bale rejected sample.')
+          except requests.RequestException:
+              raise SystemExit('Bale connection not confirmed.') from None
+          PY
