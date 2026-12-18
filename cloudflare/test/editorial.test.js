@@ -5,7 +5,7 @@ import {readFile} from "node:fs/promises";
 const source=(await readFile(new URL("../src/worker.js",import.meta.url),"utf8"))
  .replace('import { DurableObject } from "cloudflare:workers";','class DurableObject {}')
  .replace('import { XMLParser } from "fast-xml-parser";','class XMLParser {}');
-const {score,format}=await import("data:text/javascript;base64,"+Buffer.from(source).toString("base64"));
+const {score,format,rssMedia,telegramMedia,mediaList,send}=await import("data:text/javascript;base64,"+Buffer.from(source).toString("base64"));
 test("editorial exclusions and priority",()=>{
  assert.equal(score("تعطیلی مدارس به دلیل بارش برف",""),0);
  assert.equal(score("تیم ملی فوتبال ایران",""),0);
@@ -20,4 +20,29 @@ test("approved format, no hashtags or publisher footer",()=>{
  assert.ok(out.endsWith("@Rasadefori"));
  assert.ok(!out.includes("#"));
  assert.equal(format("رویترز اعلام کرد مذاکرات آغاز شده است",""),"");
+});
+
+test("extract original media and prefer supported video",()=>{
+ const m=rssMedia({enclosure:{"@_url":"https://news.example.org/clip.mp4","@_type":"video/mp4","@_length":"1000"},"media:thumbnail":{"@_url":"https://news.example.org/p.jpg"}},"https://news.example.org/rss");
+ assert.deepEqual(m.map(x=>x.kind),["video","photo"]);
+ assert.equal(mediaList([{url:"http://news.example.org/x.jpg",type:"image"},{url:"https://news.example.org/x.mp4",type:"video",size:25*1024*1024}],"https://news.example.org").length,0);
+ const t=telegramMedia('<a class="tgme_widget_message_photo_wrap" style="background-image:url(\'https://cdn.example.org/p.jpg\')"></a><video src="https://cdn.example.org/v.mp4"></video>',"https://t.me/test/1");
+ assert.deepEqual(t.map(x=>x.kind),["video","photo"]);
+});
+test("media captions, explicit rejection fallback, no ambiguous retry",async()=>{
+ const old=globalThis.fetch,calls=[];
+ const env={BALE_TOKEN:"test-only",BALE_CHAT_ID:"@test"};
+ try{
+  globalThis.fetch=async(url,opt)=>{calls.push([url.split("/").pop(),JSON.parse(opt.body)]);return Response.json({ok:true});};
+  assert.equal(await send(env,"caption",[{kind:"video",url:"https://news.example.org/v.mp4"}]),"video");
+  assert.deepEqual(calls[0],["sendVideo",{chat_id:"@test",video:"https://news.example.org/v.mp4",caption:"caption"}]);
+  calls.length=0;
+  globalThis.fetch=async(url,opt)=>{calls.push(url.split("/").pop());return calls.length===1?Response.json({ok:false,error_code:400},{status:400}):Response.json({ok:true});};
+  assert.equal(await send(env,"caption",[{kind:"photo",url:"https://news.example.org/p.jpg"}]),"text");
+  assert.deepEqual(calls,["sendPhoto","sendMessage"]);
+  calls.length=0;
+  globalThis.fetch=async(url)=>{calls.push(url.split("/").pop());throw Error("timeout");};
+  await assert.rejects(send(env,"caption",[{kind:"photo",url:"https://news.example.org/p.jpg"}]));
+  assert.equal(calls.length,1);
+ }finally{globalThis.fetch=old;}
 });
