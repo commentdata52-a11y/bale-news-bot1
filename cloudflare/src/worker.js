@@ -103,9 +103,72 @@ async function send(env,text,media=[]){
  if(!await baleRequest(env,"sendMessage",{chat_id,text}))throw Error("Bale rejected text");
  return "text";
 }
+// Membership is checked live for every private bot request; never grant access on API failure.
+function memberStatus(m){
+ const status=String(m?.status??"").toLowerCase();
+ if(["creator","owner","administrator","member"].includes(status))return true;
+ if(status==="restricted")return m.is_member===true;
+ if(["left","kicked","banned"].includes(status))return false;
+ return null;
+}
+async function botAPI(env,method,body){
+ const r=await fetch("https://tapi.bale.ai/bot"+env.BALE_TOKEN+"/"+method,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),signal:AbortSignal.timeout(10000)});
+ let j;try{j=await r.json();}catch{}
+ if(!r.ok||!j?.ok)throw Error("Bot API request failed: "+method+" "+r.status);
+ return j.result;
+}
+function membershipChannel(env){
+ return env.BALE_MEMBER_CHANNEL||env.BALE_CHAT_ID||"@78900000";
+}
+function channelLink(env){
+ const id=String(membershipChannel(env)).replace(/^@/,"");
+ return /^[a-zA-Z0-9_]+$/.test(id)?"https://ble.ir/"+id:"";
+}
+function memberReply(status,env,latest=""){
+ const url=channelLink(env);
+ const rows=[];
+ if(url)rows.push([{text:status===true?"مشاهده کانال رصد فوری":"عضویت در کانال رصد فوری",url}]);
+ if(status!==true)rows.push([{text:"عضو شدم | بررسی عضویت",callback_data:"check_membership"}]);
+ else rows.push([{text:"آخرین خبر",callback_data:"latest_news"}]);
+ const text=status===true?(latest||"عضویت شما تأیید شد. به ربات رصد فوری خوش آمدید. برای دریافت آخرین خبر، دکمه زیر را انتخاب کنید."):status===false?"برای استفاده از ربات رصد فوری، ابتدا عضو کانال شوید و سپس دکمه «عضو شدم» را بزنید.":"در حال حاضر بررسی عضویت ممکن نیست. لطفاً مجدداً تلاش کنید.";
+ return {text,reply_markup:{inline_keyboard:rows}};
+}
+async function handlePrivateUpdate(env,u){
+ const q=u.callback_query,m=q?.message??u.message,from=q?.from??m?.from;
+ if(m?.chat?.type!=="private"||!from||from.is_bot||String(m.chat.id)!==String(from.id))return;
+ if(q&&!(["check_membership","latest_news"].includes(q.data)))return;
+ if(q?.id)try{await botAPI(env,"answerCallbackQuery",{callback_query_id:q.id});}catch{}
+ let status=null;
+ try{status=memberStatus(await botAPI(env,"getChatMember",{chat_id:membershipChannel(env),user_id:from.id}));}catch{}
+ let latest="";
+ if(status===true&&(q?.data==="latest_news"||/^\/news(?:@\w+)?(?:\s|$)/i.test(m.text??""))){
+  try{const r=await env.NEWS_ENGINE.get(env.NEWS_ENGINE.idFromName("primary")).fetch("https://internal/latest");if(r.ok)latest=(await r.json()).text||"هنوز خبر تازه‌ای ثبت نشده است.";}catch{}
+ }
+ const reply=memberReply(status,env,latest);
+ await botAPI(env,"sendMessage",{chat_id:m.chat.id,...reply});
+}
 export class NewsEngine extends DurableObject {
  constructor(ctx,env){super(ctx,env);this.ctx=ctx;this.env=env;this.running=false;}
- async fetch(){if(this.running)return new Response("Already running");this.running=true;try{return Response.json(await this.cycle());}catch(e){console.log("Cycle failed:",String(e?.message??"unknown"));return Response.json({status:"error"},{status:500});}finally{this.running=false;}}
+ async fetch(request){const path=new URL(request.url).pathname;if(path==="/latest")return Response.json({text:await this.ctx.storage.get("latest_news")||""});if(this.running)return new Response("Already running");this.running=true;try{return Response.json(await (path==="/members"?this.memberCycle():this.cycle()));}catch(e){console.log("Cycle failed:",String(e?.message??"unknown"));return Response.json({status:"error"},{status:500});}finally{this.running=false;}}
+ async memberCycle(){
+  if(this.env.PUBLISH_ENABLED!=="yes"||!this.env.BALE_TOKEN)return {status:"disabled"};
+  const offset=await this.ctx.storage.get("member_offset")||0;
+  // Never remove an existing webhook or interfere with another bot integration.
+  const info=await botAPI(this.env,"getWebhookInfo",{});
+  if(info?.url)return {status:"existing_webhook"};
+  const updates=await botAPI(this.env,"getUpdates",{offset,limit:8,timeout:0});
+  if(!Array.isArray(updates))return {status:"invalid_updates"};
+  let processed=0;
+  for(const u of updates.sort((a,b)=>a.update_id-b.update_id)){
+   if(!Number.isSafeInteger(u.update_id)||u.update_id<offset)continue;
+   await this.ctx.storage.put("member_offset",u.update_id+1);
+   // Ignore stale private requests from before the recent deployment.
+   const date=u.callback_query?.message?.date??u.message?.date;
+   if(!u.callback_query&&date&&Date.now()/1000-date>3600)continue;
+   try{await handlePrivateUpdate(this.env,u);processed++;}catch{console.log("Private reply failed; user may retry");}
+  }
+  return {status:"ok",processed};
+ }
  async cycle(){
   if(this.env.PUBLISH_ENABLED!=="yes"||!this.env.BALE_TOKEN)return {status:"disabled",published:0};
   let state=await this.ctx.storage.get("state");
@@ -137,13 +200,14 @@ export class NewsEngine extends DurableObject {
    await this.ctx.storage.put("state",state);
    const kind=await send(this.env,msg,x.media);
    published++;
+   await this.ctx.storage.put("latest_news",msg);
    console.log("Published priority",x.points,"kind",kind);
   }
   return {status:"ok",published};
  }
 }
-export {score,format,rssMedia,telegramMedia,mediaList,send};
+export {score,format,rssMedia,telegramMedia,mediaList,send,memberStatus,memberReply,handlePrivateUpdate};
 export default {
- async scheduled(controller,env,ctx){ctx.waitUntil((async()=>{const r=await env.NEWS_ENGINE.get(env.NEWS_ENGINE.idFromName("primary")).fetch("https://internal/run");if(!r.ok)throw Error("News cycle failed");console.log(await r.text());})());},
- async fetch(){return Response.json({service:"Rasadefori",schedule:"every minute",max_per_cycle:5,media:["photo","video"],media_fallback:"text"});}
+ async scheduled(controller,env,ctx){ctx.waitUntil((async()=>{const r=await env.NEWS_ENGINE.get(env.NEWS_ENGINE.idFromName("primary")).fetch("https://internal/run");if(!r.ok)throw Error("News cycle failed");console.log(await r.text());})());ctx.waitUntil((async()=>{try{const r=await env.NEWS_ENGINE.get(env.NEWS_ENGINE.idFromName("membership")).fetch("https://internal/members");console.log("Membership cycle",await r.text());}catch{console.log("Membership cycle unavailable");}})());},
+ async fetch(){return Response.json({service:"Rasadefori",schedule:"every minute",max_per_cycle:5,media:["photo","video"],media_fallback:"text",membership_required:true});}
 };
