@@ -22,8 +22,7 @@ TOPICS = {
     "بین_الملل": ("آمریکا", "اسرائیل", "رژیم صهیونیستی", "فلسطین", "غزه", "لبنان", "یمن", "روسیه", "اوکراین", "چین", "سازمان ملل", "وزیر خارجه", "وزارت خارجه", "مذاکرات", "تحریم", "آژانس بین المللی"),
     "سیاسی": ("رئیس جمهور", "رهبر انقلاب", "رئیس مجلس", "مجلس شورای اسلامی", "هیئت دولت", "هیات دولت", "شورای عالی امنیت ملی", "سخنگوی دولت", "وزیر کشور", "انتخابات", "استیضاح", "رئیس قوه قضاییه"),
     "اقتصادی": ("قیمت دلار", "نرخ ارز", "قیمت بنزین", "بنزین", "یارانه", "کالابرگ", "تورم", "حقوق کارمندان", "حقوق بازنشستگان", "حداقل دستمزد", "بانک مرکزی", "بودجه", "صادرات نفت", "قطعی برق", "قیمت سوخت"),
-    "اجتماعی": ("تعطیلی مدارس", "تعطیلی ادارات", "آموزش غیرحضوری", "امتحانات", "هشدار هواشناسی", "هشدار قرمز", "زلزله", "سیل", "برف", "اورژانس", "هلال احمر", "وزارت بهداشت", "آلودگی هوا", "اینترنت"),
-    "ورزشی": ("تیم ملی", "جام جهانی", "المپیک", "قهرمانی جهان", "لیگ قهرمانان آسیا"),
+    "اجتماعی": ("تعطیلی مدارس", "تعطیلی ادارات", "آموزش غیرحضوری", "امتحانات", "وزارت بهداشت", "آلودگی هوا", "اینترنت"),
     "رسانه": ("صداوسیما", "رسانه ملی", "فضای مجازی", "شبکه های اجتماعی"),
 }
 SPECIFIC = {
@@ -35,8 +34,8 @@ SPECIFIC = {
     "تحریم": ("تحریم",), "آمریکا": ("آمریکا",),
 }
 URGENT = ("حمله موشکی", "حمله هوایی", "حمله نظامی", "حمله سایبری",
-          "هشدار قرمز", "زلزله", "آتش بس", "وضعیت اضطراری",
-          "انفجار", "تعطیلی مدارس", "تعطیلی ادارات", "قطع سراسری", "محاصره دریایی")
+          "آتش بس", "وضعیت اضطراری",
+           "تعطیلی مدارس", "تعطیلی ادارات", "قطع سراسری", "محاصره دریایی")
 ACTIONS = ("اعلام شد", "تصویب شد", "ابلاغ شد", "آغاز شد", "تایید کرد",
            "تکذیب کرد", "لغو شد", "متوقف شد", "افزایش یافت", "کاهش یافت",
            "خبر داد", "اعلام کرد", "تصویب کرد", "هشدار داد", "دستور داد")
@@ -44,6 +43,18 @@ REJECT = ("تبلیغات", "رپورتاژ", "خرید اینترنتی", "فر
           "آشپزی", "طرز تهیه", "معرفی کتاب", "جدول پخش", "گزارش تصویری",
           "افتتاح نمایشگاه", "نشست تخصصی", "تجلیل از", "پیام تبریک", "آگهی استخدام",
           "پیام تسلیت", "روابط عمومی شرکت", "مراسم افتتاحیه")
+EXCLUDED = (
+    "ورزشی", "فوتبال", "فوتسال", "والیبال", "بسکتبال", "کشتی آزاد", "کشتی فرنگی", "تیم ملی", "لیگ برتر", "جام جهانی", "المپیک", "پرسپولیس", "باشگاه استقلال", "قهرمانی جهان", "تنیس", "کاراته", "تکواندو", "رقابت های ورزشی",
+    "حوادث", "تصادف", "سانحه رانندگی", "سانحه هوایی", "آتش سوزی", "غرق شد", "غرق شدن", "قتل", "سرقت", "نزاع", "مسمومیت", "سقوط خودرو", "ریزش ساختمان", "آواربرداری", "حادثه رانندگی", "حادثه کار",
+    "هواشناسی", "بارش باران", "بارش برف", "بارش", "بارندگی", "برودت هوا", "کاهش دما", "افزایش دما", "وزش باد", "کولاک", "یخبندان", "زلزله", "زمین لرزه", "سیلاب", "سیل", "طوفان", "توفان", "گرد و غبار", "مه گرفتگی", "سامانه بارشی", "هشدار جوی",
+)
+PUBLISHER = re.compile(r"خبرگزاری|خبرگزاری‌ها|رویترز|آسوشیتد\s*پرس|فرانس\s*پرس|ایرنا|ایسنا|ایلنا|تسنیم|خبرآنلاین|فارس\s*(?:نوشت|گزارش|خبر داد)|مهر\s*(?:نوشت|گزارش|خبر داد)|به\s*(?:نقل|گزارش)\s*از|(?:رویترز|بلومبرگ|فاکس نیوز|بی‌بی‌سی|سی‌ان‌ان)", re.I)
+BOILERPLATE = re.compile(r"^(?:به\s*(?:گزارش|نقل\s*از)\s*(?:خبرگزاری\s*)?(?:مهر|فارس|ایرنا|ایسنا|تسنیم|ایلنا)\s*[:،,]\s*|(?:گروه\s*\S+\s*)?خبرگزاری\s*(?:مهر|فارس|ایرنا|ایسنا|تسنیم|ایلنا)\s*[-–—:،]\s*)")
+
+def excluded_news(title,body):
+    whole=norm(title+" "+body)
+    return any(contains(whole,x) for x in EXCLUDED)
+
 STOP = set("از به در با برای که و را این آن یک نیز شد است شده می های خبر داد گفت کرد اعلام بر تا یا خود پس درباره هم".split())
 
 class Text(HTMLParser):
@@ -75,7 +86,7 @@ def digest(s):
 def score(title, body):
     head = norm(title)
     whole = norm(title + " " + body[:900])
-    if any(contains(head, x) for x in REJECT):
+    if excluded_news(title,body) or any(contains(head, x) for x in REJECT):
         return 0, []
     topic_scores = []
     for tag, terms in TOPICS.items():
@@ -219,12 +230,15 @@ def choose(items, state, now):
     for stamp,title,body,source,link in items:
         if not now-75*60 <= stamp <= now+300:
             continue
+        # Never turn a media-only claim into an unattributed assertion.
+        if PUBLISHER.search(plain(title)):
+            continue
         keys=[digest(link),digest(re.sub(r"\W+","",title.replace("ي","ی").replace("ك","ک")).lower()),digest(norm(title))]
         sig=words(title)
         if known.intersection(keys) or any(similar(sig,x["words"]) for x in recent):
             continue
         points,tags=score(title,body)
-        if points<7:
+        if points<7 or not format_news(title,body,tags):
             continue
         # A breaking-news event suppresses routine items for 15 minutes.
         if now-state.get("urgent_at",0)<900 and points<14:
@@ -236,7 +250,11 @@ def sentences(text):
     return [x.strip() for x in re.split(r"(?<=[.!؟؛])\s+|\n+", text.strip()) if x.strip()]
 
 def plain(text):
-    return " ".join(text.replace("*","").replace("ـ","").replace(chr(96),"").split())
+    text=re.sub(r"https?://\S+|(?:^|\s)@[\w_]+", " ", str(text))
+    text=re.sub(r"#[\w\u200c]+", " ", text)
+    text=re.sub(r"^[\s🔘▪️🔴🔹🔸📌]+", "", text)
+    text=" ".join(text.replace("*","").replace("ـ","").replace(chr(96),"").split())
+    return BOILERPLATE.sub("",text).strip()
 
 def highlight(text):
     # Keep the speaker and reporting verb unbolded; emphasize the reported fact.
@@ -252,13 +270,22 @@ def highlight(text):
         core,end=core[:-1],core[-1]
     return (pre+" " if pre else "")+"*"+core.strip()+"*"+end
 
-def format_news(title,body,tags,breaking=False):
+def format_news(title,body,tags=None,breaking=False):
     title=plain(title)
+    if not title or PUBLISHER.search(title) or excluded_news(title,body):
+        return ""
+    # Prefer the fuller factual sentence when the headline is contained in the lead.
+    # Do not truncate quotations or numbers mid-sentence.
+    if len(title)>750:
+        chunks=sentences(title)
+        title=next((x for x in chunks if 18<=len(x)<=750 and not PUBLISHER.search(x)), "")
+        if not title:
+            return ""
     details=[]
     used=words(title)
     for raw in sentences(body):
         candidate=plain(raw)
-        if not 18<=len(candidate)<=520 or candidate.startswith(("@","http","#")):
+        if not 18<=len(candidate)<=520 or PUBLISHER.search(candidate):
             continue
         if norm(candidate)==norm(title) or norm(candidate) in norm(title):
             continue
@@ -269,7 +296,7 @@ def format_news(title,body,tags,breaking=False):
             continue
         if len(cw-used)<3 or any(similar(cw,words(x)) for x in details):
             continue
-        if len(title)+sum(len(x)+2 for x in details)+len(candidate)>950:
+        if len(title)+sum(len(x)+2 for x in details)+len(candidate)>750:
             continue
         details.append(candidate)
         used.update(cw)
@@ -280,8 +307,10 @@ def format_news(title,body,tags,breaking=False):
         if not title.endswith((".","؟","!","؛",":")):
             paragraph+="."
         paragraph+=" "+" ".join(details)
-    tags=list(dict.fromkeys((["فوری"] if breaking else [])+tags))
-    return "🔘"+("فوری | " if breaking else "")+paragraph+("\n" if not tags else "\n\n"+" ".join("#"+t for t in tags)+"\n")+SIGNATURE
+    if not paragraph.endswith((".","؟","!","؛")):
+        paragraph+="."
+    # One paragraph, no headings, no hashtags, no source footer.
+    return "🔘"+paragraph+"\n"+SIGNATURE
 
 def run_once(token,chat):
     state=load_state()
