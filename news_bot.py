@@ -256,7 +256,7 @@ def run_once(token,chat):
             if 25<=len(sentence)<=260:
                 excerpt=sentence
                 break
-    prefix="🔴 فوری | " if points>=14 and now-stamp<=20*60 else "🔘 "
+    prefix="🔘 فوری | " if points>=14 and now-stamp<=20*60 else "🔘 "
     message=prefix+title
     if excerpt:
         message+="\n\n▪️ "+excerpt
