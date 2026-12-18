@@ -152,7 +152,7 @@ async function handlePrivateUpdate(env,u){
 }
 export class NewsEngine extends DurableObject {
  constructor(ctx,env){super(ctx,env);this.ctx=ctx;this.env=env;this.running=false;}
- async fetch(request){const path=new URL(request.url).pathname;if(path==="/latest")return Response.json({text:await this.ctx.storage.get("latest_news")||""});if(this.running)return new Response("Already running");this.running=true;try{return Response.json(await (path==="/members"?this.memberCycle():this.cycle()));}catch(e){console.log("Cycle failed:",String(e?.message??"unknown"));return Response.json({status:"error"},{status:500});}finally{this.running=false;}}
+ async fetch(request){const path=new URL(request.url).pathname;if(path==="/status")return Response.json({cycle:await this.ctx.storage.get("cycle_status")||null,last_delivery:await this.ctx.storage.get("last_delivery")||null});if(path==="/latest")return Response.json({text:await this.ctx.storage.get("latest_news")||""});if(this.running)return new Response("Already running");this.running=true;try{if(path==="/members")return Response.json(await this.memberCycle());await this.ctx.storage.put("cycle_status",{at:new Date().toISOString(),stage:"started"});const result=await this.cycle();await this.ctx.storage.put("cycle_status",{...result,at:new Date().toISOString(),stage:"finished"});return Response.json(result);}catch(e){const msg=String(e?.message??"");const reason=/Bale (?:request not confirmed|rejected text)/.test(msg)?msg:/Previous history unavailable/.test(msg)?"history_unavailable":/timeout|aborted/i.test(msg)?"timeout":"internal_error";if(path!=="/members"){const prev=await this.ctx.storage.get("cycle_status");await this.ctx.storage.put("cycle_status",{...prev,status:"error",reason,at:new Date().toISOString()});}console.log("Cycle failed:",reason);return Response.json({status:"error",reason},{status:500});}finally{this.running=false;}}
  async memberCycle(){
   if(this.env.PUBLISH_ENABLED!=="yes"||!this.env.BALE_TOKEN)return {status:"disabled"};
   const offset=await this.ctx.storage.get("member_offset")||0;
@@ -187,16 +187,19 @@ export class NewsEngine extends DurableObject {
   let recent=(state.recent??[]).filter(x=>x.at>=now-43200);
   const known=new Set(state.keys??[]);
   const results=await Promise.all([...FEEDS.map(x=>rss(...x)),...CHANNELS.map(x=>channel(...x))]);
-  const ranked=results.flat().filter(x=>x.stamp>=now-4500&&x.stamp<=now+300&&/^https?:\/\//.test(x.link)).map(x=>({...x,points:score(x.title,x.body)})).filter(x=>x.points>=7).sort((a,b)=>b.points-a.points||b.stamp-a.stamp);
+  const fresh=results.flat().filter(x=>x.stamp>=now-4500&&x.stamp<=now+300&&/^https?:\/\//.test(x.link));
+  const ranked=fresh.map(x=>({...x,points:score(x.title,x.body)})).filter(x=>x.points>=7).sort((a,b)=>b.points-a.points||b.stamp-a.stamp);
+  const stats={sources:results.map(x=>x.length),fetched:results.flat().length,fresh:fresh.length,qualified:ranked.length,duplicates:0,filtered:0,urgent_hold:0};
+  await this.ctx.storage.put("cycle_status",{at:new Date().toISOString(),stage:"ranked",...stats});
   let published=0;
   for(const x of ranked){
    if(published>=5||!trialOpen())break;
-   if(Date.now()/1000-(state.urgent_at??0)<900&&x.points<14)continue;
+   if(Date.now()/1000-(state.urgent_at??0)<900&&x.points<14){stats.urgent_hold++;continue;}
    const sig=words(x.title);
-   if(recent.some(y=>similar(sig,new Set(y.words))))continue;
-   const msg=format(x.title,x.body);if(!msg)continue;
+   if(recent.some(y=>similar(sig,new Set(y.words)))){stats.duplicates++;continue;}
+   const msg=format(x.title,x.body);if(!msg){stats.filtered++;continue;}
    const keys=await Promise.all([sha(x.link),sha(x.title.replaceAll("ي","ی").replaceAll("ك","ک").toLowerCase().replace(/[^\p{L}\p{N}_]/gu,"")),sha(norm(x.title))]);
-   if(keys.some(k=>known.has(k)))continue;
+   if(keys.some(k=>known.has(k))){stats.duplicates++;continue;}
    if(!trialOpen())break;
    // Reserve before sending: on uncertain network outcome, prefer no duplicate.
    for(const k of keys)known.add(k);
@@ -205,14 +208,15 @@ export class NewsEngine extends DurableObject {
    await this.ctx.storage.put("state",state);
    const kind=await send(this.env,msg,x.media);
    published++;
+   await this.ctx.storage.put("last_delivery",{at:new Date().toISOString(),kind});
    await this.ctx.storage.put("latest_news",msg);
    console.log("Published priority",x.points,"kind",kind);
   }
-  return {status:"ok",published};
+  return {status:"ok",published,...stats};
  }
 }
 export {trialOpen,score,format,rssMedia,telegramMedia,mediaList,send,memberStatus,memberReply,handlePrivateUpdate};
 export default {
  async scheduled(controller,env,ctx){ctx.waitUntil((async()=>{const r=await env.NEWS_ENGINE.get(env.NEWS_ENGINE.idFromName("primary")).fetch("https://internal/run");if(!r.ok)throw Error("News cycle failed");console.log(await r.text());})());ctx.waitUntil((async()=>{try{const r=await env.NEWS_ENGINE.get(env.NEWS_ENGINE.idFromName("membership")).fetch("https://internal/members");console.log("Membership cycle",await r.text());}catch{console.log("Membership cycle unavailable");}})());},
- async fetch(){return Response.json({service:"Rasadefori",schedule:"every minute",max_per_cycle:5,publication_until:TRIAL_END,publication_window:trialOpen()?"open":"ended",max_video_mb:50,media:["photo","video"],media_fallback:"text",membership_required:true});}
+ async fetch(request,env){if(new URL(request.url).pathname==="/status"){try{const r=await env.NEWS_ENGINE.get(env.NEWS_ENGINE.idFromName("primary")).fetch("https://internal/status");return new Response(r.body,{status:r.status,headers:{"Content-Type":"application/json","Cache-Control":"no-store"}});}catch{return Response.json({status:"diagnostic_unavailable"},{status:503});}}return Response.json({service:"Rasadefori",schedule:"every minute",max_per_cycle:5,publication_until:TRIAL_END,publication_window:trialOpen()?"open":"ended",max_video_mb:50,media:["photo","video"],media_fallback:"text",membership_required:true});}
 };
