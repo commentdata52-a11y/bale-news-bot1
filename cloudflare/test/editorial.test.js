@@ -5,7 +5,7 @@ import {readFile} from "node:fs/promises";
 const source=(await readFile(new URL("../src/worker.js",import.meta.url),"utf8"))
  .replace('import { DurableObject } from "cloudflare:workers";','class DurableObject {}')
  .replace('import { XMLParser } from "fast-xml-parser";','class XMLParser {}');
-const {needsWatermark,trialOpen,score,format,foreignFormat,compareCoverage,translatePart,isPersian,rssMedia,telegramMedia,mediaList,send,memberStatus,memberReply,handlePrivateUpdate}=await import("data:text/javascript;base64,"+Buffer.from(source).toString("base64"));
+const {destinations,sendToChannels,needsWatermark,trialOpen,score,format,foreignFormat,compareCoverage,translatePart,isPersian,rssMedia,telegramMedia,mediaList,send,memberStatus,memberReply,handlePrivateUpdate}=await import("data:text/javascript;base64,"+Buffer.from(source).toString("base64"));
 test("editorial exclusions and priority",()=>{
  assert.equal(score("تعطیلی مدارس به دلیل بارش برف",""),0);
  assert.equal(score("تیم ملی فوتبال ایران",""),0);
@@ -125,4 +125,26 @@ test("watermarked photo is uploaded with original caption; missing binding falls
   assert.equal(calls.length,1);
   assert.match(calls[0][0],/sendMessage$/);
  }finally{globalThis.fetch=old;}
+});
+
+test("explicit destinations preserve current channel and remove duplicates",()=>{
+ assert.deepEqual(destinations({}),["@78900000"]);
+ assert.deepEqual(destinations({BALE_CHAT_ID:"@78900000",BALE_CHAT_IDS:"@one, @two; @ONE @78900000 invalid"}),["@78900000","@one","@two"]);
+ assert.equal(destinations({BALE_CHAT_IDS:"@aaa,@bbb,@ccc,@ddd,@eee,@fff"}).length,5);
+});
+test("multi-channel delivery continues after a destination fails",async()=>{
+ const fetchOld=globalThis.fetch,nowOld=Date.now,calls=[];
+ try{
+  Date.now=()=>Date.parse("2026-12-18T12:00:00Z");
+  globalThis.fetch=async(url,opt)=>{
+   const body=JSON.parse(opt.body);calls.push(body.chat_id);
+   if(body.chat_id==="@badchannel")return Response.json({ok:false,error_code:403},{status:403});
+   return Response.json({ok:true});
+  };
+  const out=await sendToChannels({BALE_TOKEN:"test-only",BALE_CHAT_ID:"@78900000",BALE_CHAT_IDS:"@badchannel,@goodchannel"},"caption");
+  assert.deepEqual(calls,["@78900000","@badchannel","@goodchannel"]);
+  assert.deepEqual(out,[{ok:true,kind:"text"},{ok:false},{ok:true,kind:"text"}]);
+  Date.now=()=>Date.parse("2026-12-20T00:00:00Z");
+  assert.deepEqual(await sendToChannels({BALE_TOKEN:"test-only"},"caption"),[]);
+ }finally{globalThis.fetch=fetchOld;Date.now=nowOld;}
 });
