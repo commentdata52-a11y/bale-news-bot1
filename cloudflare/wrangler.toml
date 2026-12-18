@@ -22,3 +22,6 @@ binding = "AI"
 
 [observability]
 enabled = true
+
+[images]
+binding = "IMAGES"
