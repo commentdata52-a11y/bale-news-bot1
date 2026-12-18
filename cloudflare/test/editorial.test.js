@@ -240,3 +240,14 @@ test("public diagnostics exclude destinations, text, secrets and IDs",async()=>{
  const result=await (await e.fetch(new Request("https://internal/status"))).text();
  assert.doesNotMatch(result,/private/);assert.match(result,/bale_403/);
 });
+test("Workers-compatible manual redirects for media and Bale, never replay a POST",async()=>{
+ const old=fetch,redirects=[];
+ globalThis.fetch=async (url,options)=>{
+  redirects.push(options.redirect);
+  return new Response(null,{status:307,headers:{Location:"https://example.org/other"}});
+ };
+ try{
+  await assert.rejects(send({BALE_TOKEN:"mock"},"caption",[{kind:"photo",url:"https://example.org/image.jpg"}]));
+  assert.deepEqual(redirects,["manual","manual"]);
+ }finally{globalThis.fetch=old}
+});

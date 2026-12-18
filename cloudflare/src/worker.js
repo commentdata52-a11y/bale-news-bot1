@@ -1,6 +1,6 @@
 import {readMedia,charge,record,historyPage} from "./delivery.js";
 import {admin} from "./dashboard.js";
-const VERSION="rf-20261218-4";
+const VERSION="rf-20261218-5";
 // Cloudflare Workers + SQLite Durable Object. No credentials in source.
 import { DurableObject } from "cloudflare:workers";
 import { XMLParser } from "fast-xml-parser";
@@ -216,7 +216,7 @@ async function prepareMedia(env,media,mark,storage){
  for(const m of media.slice(0,2)){
   if(!mediaURL(m.url,m.url)||mark&&m.kind==="photo"&&!env.IMAGES)continue;
   try{
-   let blob=await readMedia(await fetch(m.url,{redirect:"error",signal:AbortSignal.timeout(12000)}),m.kind);
+   let blob=await readMedia(await fetch(m.url,{redirect:"manual",signal:AbortSignal.timeout(12000)}),m.kind);
    if(!blob)continue;
    const marked=mark&&m.kind==="photo";
    if(marked){
@@ -233,7 +233,7 @@ async function baleRequest(env,method,body,receipt){
  if(env.enforceTrial&&!trialOpen())throw Error("expired");
  receipt.method=method;
  if(!env.BALE_TOKEN)throw Error("missing_binding");
- const r=await fetch("https://tapi.bale.ai/bot"+env.BALE_TOKEN+"/"+method,{method:"POST",redirect:"error",headers:body instanceof FormData?{}:{"Content-Type":"application/json"},body:body instanceof FormData?body:JSON.stringify(body),signal:AbortSignal.timeout(20000)});
+ const r=await fetch("https://tapi.bale.ai/bot"+env.BALE_TOKEN+"/"+method,{method:"POST",redirect:"manual",headers:body instanceof FormData?{}:{"Content-Type":"application/json"},body:body instanceof FormData?body:JSON.stringify(body),signal:AbortSignal.timeout(20000)});
  receipt.http=r.status;
  let res;try{res=await r.json();}catch{}
  if(r.ok&&res?.ok===true){
