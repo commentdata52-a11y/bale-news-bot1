@@ -25,7 +25,8 @@ test("approved format, no hashtags or publisher footer",()=>{
 test("extract original media and prefer supported video",()=>{
  const m=rssMedia({enclosure:{"@_url":"https://news.example.org/clip.mp4","@_type":"video/mp4","@_length":"1000"},"media:thumbnail":{"@_url":"https://news.example.org/p.jpg"}},"https://news.example.org/rss");
  assert.deepEqual(m.map(x=>x.kind),["video","photo"]);
- assert.equal(mediaList([{url:"http://news.example.org/x.jpg",type:"image"},{url:"https://news.example.org/x.mp4",type:"video",size:25*1024*1024}],"https://news.example.org").length,0);
+ assert.equal(mediaList([{url:"http://news.example.org/x.jpg",type:"image"},{url:"https://news.example.org/x.mp4",type:"video",size:51*1024*1024}],"https://news.example.org").length,0);
+ assert.equal(mediaList([{url:"https://news.example.org/x.mp4",type:"video",size:50*1024*1024}],"https://news.example.org").length,1);
  const t=telegramMedia('<a class="tgme_widget_message_photo_wrap" style="background-image:url(\'https://cdn.example.org/p.jpg\')"></a><video src="https://cdn.example.org/v.mp4"></video>',"https://t.me/test/1");
  assert.deepEqual(t.map(x=>x.kind),["video","photo"]);
 });
