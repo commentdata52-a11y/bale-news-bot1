@@ -183,7 +183,7 @@ def read_channel(name, channel):
                 if line and not re.fullmatch(r"#[\w_]+",line):
                     lines.append(line)
             if lines and len(lines[0])>=15 and post["link"].lower().startswith("https://t.me/" + channel.lower() + "/"):
-                out.append((post["stamp"], lines[0][:240], " ".join(lines[1:])[:850], name, post["link"]))
+                out.append((post["stamp"], lines[0], "\n".join(lines[1:]), name, post["link"]))
         if not out:
             print("Public Telegram preview has no parsed recent posts:", name)
         return out
@@ -232,6 +232,57 @@ def choose(items, state, now):
         candidates.append((points,stamp,title,body,source,link,keys,sig,tags))
     return max(candidates,key=lambda x:(x[0],x[1])) if candidates else None
 
+def sentences(text):
+    return [x.strip() for x in re.split(r"(?<=[.!؟؛])\s+|\n+", text.strip()) if x.strip()]
+
+def plain(text):
+    return " ".join(text.replace("*","").replace("ـ","").replace(chr(96),"").split())
+
+def highlight(text):
+    # Keep the speaker and reporting verb unbolded; emphasize the reported fact.
+    m=re.search(r"(?:هشدار داد|اعلام کرد|خبر داد|تاکید کرد|تأکید کرد|تصریح کرد|توضیح داد|گفت|نوشت|افزود|اظهار کرد|ادعا کرد|تایید کرد|تأیید کرد|تکذیب کرد|گزارش داد)(?:\s*[:：،]\s*|\s+)(?:که\s+)?",text)
+    if m and 3<=m.start()<=180 and len(text[m.end():].strip(" .،؛"))>=18:
+        pre=text[:m.end()].rstrip()
+        core=text[m.end():].strip()
+    else:
+        pre=""
+        core=text
+    end=""
+    if core.endswith((".","؟","!","؛")):
+        core,end=core[:-1],core[-1]
+    return (pre+" " if pre else "")+"*"+core.strip()+"*"+end
+
+def format_news(title,body,tags,breaking=False):
+    title=plain(title)
+    details=[]
+    used=words(title)
+    for raw in sentences(body):
+        candidate=plain(raw)
+        if not 18<=len(candidate)<=520 or candidate.startswith(("@","http","#")):
+            continue
+        if norm(candidate)==norm(title) or norm(candidate) in norm(title):
+            continue
+        cw=words(candidate)
+        if not details and len(used)>=4 and len(cw & used)/max(1,len(used))>=.85 and len(candidate)>len(title)+20:
+            title=candidate
+            used=cw
+            continue
+        if len(cw-used)<3 or any(similar(cw,words(x)) for x in details):
+            continue
+        if len(title)+sum(len(x)+2 for x in details)+len(candidate)>950:
+            continue
+        details.append(candidate)
+        used.update(cw)
+        if len(details)>=3:
+            break
+    paragraph=highlight(title)
+    if details:
+        if not title.endswith((".","؟","!","؛",":")):
+            paragraph+="."
+        paragraph+=" "+" ".join(details)
+    tags=list(dict.fromkeys((["فوری"] if breaking else [])+tags))
+    return "🔘"+("فوری | " if breaking else "")+paragraph+("\n" if not tags else "\n\n"+" ".join("#"+t for t in tags)+"\n")+SIGNATURE
+
 def run_once(token,chat):
     state=load_state()
     tasks=[(read_feed,k,v) for k,v in FEEDS.items()]+[(read_channel,k,v) for k,v in CHANNELS.items()]
@@ -244,23 +295,7 @@ def run_once(token,chat):
         print("No sufficiently important recent unsent news.")
         return
     points,stamp,title,body,source,link,keys,sig,tags=item
-    title=title.strip()
-    # Do not invent context or rewrite attributed claims as confirmed facts.
-    body=body.strip()
-    if norm(body).startswith(norm(title)):
-        body=""
-    excerpt=""
-    if body:
-        sentences=re.split(r"(?<=[.!؟؛])\s+",body)
-        for sentence in sentences:
-            if 25<=len(sentence)<=260:
-                excerpt=sentence
-                break
-    prefix="🔘 فوری | " if points>=14 and now-stamp<=20*60 else "🔘 "
-    message=prefix+title
-    if excerpt:
-        message+="\n\n▪️ "+excerpt
-    message+="\n\n"+" ".join("#"+t for t in tags)+"\n\n"+SIGNATURE
+    message=format_news(title,body,tags,points>=14 and now-stamp<=20*60)
     send(token,chat,message)
     state["keys"]=(state.get("keys",[])+keys)[-6000:]
     state["recent"]=([x for x in state.get("recent",[]) if x["at"]>=now-12*3600]+[{"at":now,"words":sorted(sig)}])[-350:]
