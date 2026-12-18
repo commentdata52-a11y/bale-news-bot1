@@ -291,7 +291,7 @@ def main():
             run_once(token,chat)
         except (Exception,SystemExit):
             print("Polling cycle failed; retrying on next interval.")
-        time.sleep(max(1,45-(time.monotonic()-start)))
+        time.sleep(max(1,30-(time.monotonic()-start)))
 
 if __name__=="__main__":
     main()
