@@ -1,0 +1,46 @@
+name: Editorial rules validation
+on:
+  push:
+    paths:
+      - 'news_bot.py'
+      - '.github/workflows/editorial-validation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install 'feedparser==6.0.11' 'requests==2.32.5'
+      - name: Validate editorial rules without posting
+        run: |
+          python -m py_compile news_bot.py
+          python - <<'PY'
+          import time
+          from news_bot import score, choose, TelegramPreview
+          now=time.time()
+          urgent=("وقوع زلزله شدید در ایران","اورژانس اعلام کرد تیم های امدادی اعزام شدند.")
+          routine=("بانک مرکزی نرخ ارز را اعلام کرد","")
+          ad=("تبلیغات فروش ویژه بنزین و ارز","")
+          u,tags=score(*urgent)
+          r,_=score(*routine)
+          a,_=score(*ad)
+          assert u>=14 and r>=7 and u>r and a==0, (u,r,a)
+          assert "اجتماعی" in tags
+          state={"keys":[],"recent":[],"urgent_at":0}
+          items=[(now,*routine,"مهر","https://example.org/1"),(now-60,*urgent,"ایرنا","https://example.org/2")]
+          assert choose(items,state,now)[2]==urgent[0]
+          state["urgent_at"]=now-60
+          assert choose(items[:1],state,now) is None
+          assert choose([(now-10000,*urgent,"ایرنا","https://example.org/3")],state,now) is None
+          p=TelegramPreview()
+          p.feed('<div class="tgme_widget_message" data-post="mehrnews/123"><div class="tgme_widget_message_text">خبر مهم<br>شرح خبر</div><time datetime="2026-12-18T10:00:00+00:00"></time></div>')
+          p.finish()
+          assert len(p.items)==1 and p.items[0]["stamp"] and "شرح خبر" in "".join(p.items[0]["parts"])
+          print("Editorial and parser fixture checks passed.")
+          PY
