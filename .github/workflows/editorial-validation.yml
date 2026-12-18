@@ -24,14 +24,14 @@ jobs:
           import time
           from news_bot import score, choose, TelegramPreview
           now=time.time()
-          urgent=("وقوع زلزله شدید در ایران","اورژانس اعلام کرد تیم های امدادی اعزام شدند.")
+          urgent=("وزارت خارجه ایران حمله سایبری را تایید کرد","مقام مسئول اعلام کرد اقدامات لازم آغاز شد.")
           routine=("بانک مرکزی نرخ ارز را اعلام کرد","")
           ad=("تبلیغات فروش ویژه بنزین و ارز","")
           u,tags=score(*urgent)
           r,_=score(*routine)
           a,_=score(*ad)
           assert u>=14 and r>=7 and u>r and a==0, (u,r,a)
-          assert "اجتماعی" in tags
+          assert "امنیتی" in tags or "بین_الملل" in tags
           state={"keys":[],"recent":[],"urgent_at":0}
           items=[(now,*routine,"مهر","https://example.org/1"),(now-60,*urgent,"ایرنا","https://example.org/2")]
           assert choose(items,state,now)[2]==urgent[0]
@@ -46,6 +46,11 @@ jobs:
           sample=format_news("مقام مسئول هشدار داد افزایش حملات سایبری می‌تواند دسترسی مردم به حساب‌های بانکی را مختل کند.", "این اختلال ممکن است در هفته‌های آینده رخ دهد. برداشت پول نقد نیز ممکن است با محدودیت مواجه شود.", ["امنیتی","سایبری"])
           assert sample.startswith("🔘مقام مسئول هشدار داد *افزایش"), sample
           assert sample.count("*")==2 and "برداشت پول نقد" in sample and "هفته‌های آینده" in sample, sample
-          assert sample.endswith("@Rasadefori") and "#سایبری" in sample and "منبع:" not in sample, sample
+          assert sample.endswith("@Rasadefori") and "#" not in sample and "منبع:" not in sample and sample.count("\n")==1, sample
+          for title in ("تیم ملی فوتبال ایران به جام جهانی صعود کرد", "وزارت کشور وقوع تصادف را اعلام کرد", "تعطیلی مدارس به دلیل بارش برف اعلام شد"):
+              assert score(title,"")[0]==0, title
+          assert not format_news("رویترز اعلام کرد مذاکرات آغاز شده است","")
+          clean=format_news("به گزارش خبرگزاری مهر، بانک مرکزی نرخ ارز را اعلام کرد"," #اقتصادی https://example.org")
+          assert clean and "خبرگزاری" not in clean and "#" not in clean and "http" not in clean, clean
           print("Editorial and parser fixture checks passed.")
           PY
