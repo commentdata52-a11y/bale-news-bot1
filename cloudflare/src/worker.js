@@ -33,11 +33,76 @@ function format(title,body){title=plain(title);if(!title||PUBLISHER.test(title)|
 const parser=new XMLParser({ignoreAttributes:false,parseTagValue:false,processEntities:false});
 const arr=x=>Array.isArray(x)?x:x?[x]:[];
 const val=x=>typeof x==="object"&&x!==null?String(x["#text"]??x["@_href"]??""):String(x??"");
+// Public media attached to the original feed/post only. No article scraping or invented images.
+function mediaURL(raw,base){
+ try{const u=new URL(entity(raw),base);if(u.protocol!=="https:"||u.username||u.password)return "";
+ if(!u.hostname.includes(".")||/^(?:\d+\.){3}\d+$/.test(u.hostname)||/[:\[\]]/.test(u.hostname)||/\.(?:local|internal|localhost)$/i.test(u.hostname))return "";
+ return u.href;}catch{return "";}
+}
+function mediaList(entries,base){
+ const out=[];
+ for(const item of entries){
+  const url=mediaURL(item.url,base);if(!url)continue;
+  const type=String(item.type??"").toLowerCase(),path=new URL(url).pathname;
+  const kind=type==="video"||type.startsWith("video/")||/\.mp4$/i.test(path)?"video":type==="image"||type.startsWith("image/")||/\.(?:jpe?g|png|webp)$/i.test(path)?"photo":"";
+  if(!kind||kind==="video"&&type&&type!=="video"&&type!=="video/mp4"&&!/\.mp4$/i.test(path))continue;
+  const size=Number(item.size)||0;if(size>(kind==="video"?20:5)*1024*1024)continue;
+  if(!out.some(x=>x.url===url))out.push({kind,url});
+ }
+ return out.sort((a,b)=>Number(b.kind==="video")-Number(a.kind==="video")).slice(0,3);
+}
+function htmlMedia(html){
+ const rows=[];
+ for(const m of String(html??"").matchAll(/<(img|video|source)\b[^>]*>/gi)){
+  const tag=m[0], attr=n=>tag.match(new RegExp("\\b"+n+"\\s*=\\s*[\"']([^\"']+)[\"']","i"))?.[1];
+  const isImage=m[1].toLowerCase()==="img";
+  const url=attr("data-src")||attr("src");if(url&&!/avatar|emoji|logo|placeholder|pixel|tracking/i.test(url))rows.push({url,type:isImage?"image":attr("type")||"video"});
+ }
+ return rows;
+}
+function rssMedia(e,base){
+ const rows=[];
+ const add=(x,forced)=>{for(const v of arr(x)){if(typeof v==="string"){rows.push({url:v,type:forced});continue;}if(v&&typeof v==="object")rows.push({url:v["@_url"]??v["@_href"]??v["@_src"]??v["#text"]??v.url,type:forced||v["@_type"]||v["@_medium"],size:v["@_length"]??v["@_fileSize"]});}};
+ for(const n of [e,...arr(e["media:group"])]){
+  add(n.enclosure);add(n["media:content"]);add(n["media:thumbnail"],"image");add(n["media:video"],"video");add(n["media:image"],"image");add(n.image,"image");
+ }
+ for(const l of arr(e.link))if(l?.["@_rel"]==="enclosure")add(l);
+ rows.push(...htmlMedia(val(e.description??e.summary)),...htmlMedia(val(e["content:encoded"]??e.content)));
+ return mediaList(rows,base);
+}
+function telegramMedia(chunk,base){
+ const rows=htmlMedia(chunk).filter(x=>x.type!=="image");
+ for(const m of chunk.matchAll(/<a\b[^>]*class="[^"]*\btgme_widget_message_photo_wrap\b[^"]*"[^>]*>/gi)){
+  const url=m[0].match(/background-image\s*:\s*url\(\s*['"]?([^'")]+)['"]?\s*\)/i)?.[1];
+  if(url)rows.push({url,type:"image"});
+ }
+ return mediaList(rows,base);
+}
 async function fetchText(url){const r=await fetch(url,{headers:{"User-Agent":"RasadeforiNews/1.0"},signal:AbortSignal.timeout(10000)});if(!r.ok)throw Error("HTTP "+r.status);const s=await r.text();if(s.length>1500000)throw Error("Feed too large");return s;}
-async function rss(name,url){try{const doc=parser.parse(await fetchText(url));const entries=arr(doc?.rss?.channel?.item??doc?.feed?.entry);return entries.slice(0,35).map(e=>({title:clean(val(e.title)),body:clean(val(e.description??e.summary??e["content:encoded"]??e.content)),link:val(arr(e.link)[0]),stamp:Date.parse(val(e.pubDate??e.published??e.updated))/1000,name}));}catch{console.log("RSS unavailable:",name);return [];}}
-async function channel(name,id){try{const html=await fetchText("https://t.me/s/"+id);const blocks=html.split(/<div\b(?=[^>]*\bdata-post=")[^>]*>/gi);const ids=[...html.matchAll(/<div\b(?=[^>]*\bdata-post=")[^>]*\bdata-post="([^"]+)"[^>]*>/gi)];const result=[];for(let i=1;i<blocks.length;i++){const post=ids[i-1]?.[1]??"";if(!post.toLowerCase().startsWith(id.toLowerCase()+"/"))continue;const chunk=blocks[i];const date=chunk.match(/<time\b[^>]*datetime="([^"]+)"/i)?.[1];const text=chunk.match(/<div\b[^>]*class="[^"]*\btgme_widget_message_text\b[^"]*"[^>]*>([\s\S]*?)<\/div>/i)?.[1];if(!date||!text)continue;const lines=clean(text).split("\n").map(x=>x.trim()).filter(x=>x&&!/^[@#]|^https?:/u.test(x));if(lines[0])result.push({title:lines[0],body:lines.slice(1).join("\n"),link:"https://t.me/"+post,stamp:Date.parse(date)/1000,name});}return result.slice(-25);}catch{console.log("Public channel unavailable:",name);return [];}}
+async function rss(name,url){try{const doc=parser.parse(await fetchText(url));const entries=arr(doc?.rss?.channel?.item??doc?.feed?.entry);return entries.slice(0,35).map(e=>({title:clean(val(e.title)),body:clean(val(e.description??e.summary??e["content:encoded"]??e.content)),link:val(arr(e.link)[0]),media:rssMedia(e,url),stamp:Date.parse(val(e.pubDate??e.published??e.updated))/1000,name}));}catch{console.log("RSS unavailable:",name);return [];}}
+async function channel(name,id){try{const html=await fetchText("https://t.me/s/"+id);const blocks=html.split(/<div\b(?=[^>]*\bdata-post=")[^>]*>/gi);const ids=[...html.matchAll(/<div\b(?=[^>]*\bdata-post=")[^>]*\bdata-post="([^"]+)"[^>]*>/gi)];const result=[];for(let i=1;i<blocks.length;i++){const post=ids[i-1]?.[1]??"";if(!post.toLowerCase().startsWith(id.toLowerCase()+"/"))continue;const chunk=blocks[i];const date=chunk.match(/<time\b[^>]*datetime="([^"]+)"/i)?.[1];const text=chunk.match(/<div\b[^>]*class="[^"]*\btgme_widget_message_text\b[^"]*"[^>]*>([\s\S]*?)<\/div>/i)?.[1];if(!date||!text)continue;const lines=clean(text).split("\n").map(x=>x.trim()).filter(x=>x&&!/^[@#]|^https?:/u.test(x));if(lines[0])result.push({title:lines[0],body:lines.slice(1).join("\n"),link:"https://t.me/"+post,media:telegramMedia(chunk,"https://t.me/"+post),stamp:Date.parse(date)/1000,name});}return result.slice(-25);}catch{console.log("Public channel unavailable:",name);return [];}}
 async function sha(s){return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s))),x=>x.toString(16).padStart(2,"0")).join("");}
-async function send(env,text){const r=await fetch("https://tapi.bale.ai/bot"+env.BALE_TOKEN+"/sendMessage",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({chat_id:env.BALE_CHAT_ID||"@78900000",text}),signal:AbortSignal.timeout(15000)});let res;try{res=await r.json();}catch{}if(!r.ok||!res?.ok)throw Error("Bale rejected message: "+r.status);}
+async function baleRequest(env,method,body){
+ const r=await fetch("https://tapi.bale.ai/bot"+env.BALE_TOKEN+"/"+method,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),signal:AbortSignal.timeout(20000)});
+ let res;try{res=await r.json();}catch{}
+ if(r.ok&&res?.ok)return true;
+ // A definite rejection permits fallback; uncertain delivery must never be retried.
+ if([400,413,415,422].includes(r.status)&&res?.ok===false)return false;
+ if(r.ok&&res?.ok===false&&[400,413,415,422].includes(Number(res.error_code)))return false;
+ throw Error("Bale request not confirmed: "+r.status);
+}
+async function send(env,text,media=[]){
+ const chat_id=env.BALE_CHAT_ID||"@78900000";
+ // Keep the approved text and footer unchanged as the caption.
+ for(const m of media.slice(0,2)){
+  const field=m.kind==="video"?"video":"photo";
+  const body={chat_id,[field]:m.url,caption:text};
+  if(field==="photo")body.from_chat_id=chat_id;
+  if(await baleRequest(env,field==="video"?"sendVideo":"sendPhoto",body))return field;
+ }
+ if(!await baleRequest(env,"sendMessage",{chat_id,text}))throw Error("Bale rejected text");
+ return "text";
+}
 export class NewsEngine extends DurableObject {
  constructor(ctx,env){super(ctx,env);this.ctx=ctx;this.env=env;this.running=false;}
  async fetch(){if(this.running)return new Response("Already running");this.running=true;try{return Response.json(await this.cycle());}catch(e){console.log("Cycle failed:",String(e?.message??"unknown"));return Response.json({status:"error"},{status:500});}finally{this.running=false;}}
@@ -70,15 +135,15 @@ export class NewsEngine extends DurableObject {
    recent.push({at:Date.now()/1000,words:[...sig]});
    state={keys:[...known].slice(-6000),recent:recent.slice(-350),urgent_at:x.points>=14?Date.now()/1000:state.urgent_at??0};
    await this.ctx.storage.put("state",state);
-   await send(this.env,msg);
+   const kind=await send(this.env,msg,x.media);
    published++;
-   console.log("Published priority",x.points);
+   console.log("Published priority",x.points,"kind",kind);
   }
   return {status:"ok",published};
  }
 }
-export {score,format};
+export {score,format,rssMedia,telegramMedia,mediaList,send};
 export default {
  async scheduled(controller,env,ctx){ctx.waitUntil((async()=>{const r=await env.NEWS_ENGINE.get(env.NEWS_ENGINE.idFromName("primary")).fetch("https://internal/run");if(!r.ok)throw Error("News cycle failed");console.log(await r.text());})());},
- async fetch(){return Response.json({service:"Rasadefori",schedule:"every minute",max_per_cycle:5});}
+ async fetch(){return Response.json({service:"Rasadefori",schedule:"every minute",max_per_cycle:5,media:["photo","video"],media_fallback:"text"});}
 };
