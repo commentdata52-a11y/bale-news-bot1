@@ -5,7 +5,7 @@ import {readFile} from "node:fs/promises";
 const source=(await readFile(new URL("../src/worker.js",import.meta.url),"utf8"))
  .replace('import { DurableObject } from "cloudflare:workers";','class DurableObject {}')
  .replace('import { XMLParser } from "fast-xml-parser";','class XMLParser {}');
-const {trialOpen,score,format,rssMedia,telegramMedia,mediaList,send,memberStatus,memberReply,handlePrivateUpdate}=await import("data:text/javascript;base64,"+Buffer.from(source).toString("base64"));
+const {trialOpen,score,format,foreignFormat,compareCoverage,translatePart,isPersian,rssMedia,telegramMedia,mediaList,send,memberStatus,memberReply,handlePrivateUpdate}=await import("data:text/javascript;base64,"+Buffer.from(source).toString("base64"));
 test("editorial exclusions and priority",()=>{
  assert.equal(score("تعطیلی مدارس به دلیل بارش برف",""),0);
  assert.equal(score("تیم ملی فوتبال ایران",""),0);
@@ -83,4 +83,19 @@ test("24 hour publishing window stops at deadline",()=>{
  assert.equal(trialOpen(end-1),true);
  assert.equal(trialOpen(end),false);
  assert.equal(trialOpen(end+1),false);
+});
+
+test("foreign news stays attributed and unverified even with matching coverage",()=>{
+ const x={name:"فرانس ۲۴ انگلیسی",title:"وزارت خارجه ایران از آغاز مذاکرات هسته ای با آمریکا خبر داد.",body:"",stamp:100};
+ const others=[x,{...x,name:"ایرنا"}];
+ assert.deepEqual(compareCoverage(x,others),["ایرنا"]);
+ assert.match(foreignFormat(x),/^🔘فرانس ۲۴ انگلیسی گزارش داد:/u);
+ assert.ok(foreignFormat(x).endsWith("\n⭐ تایید نشده\n@Rasadefori"));
+});
+test("translation requires Persian and preserves numeric claims",async()=>{
+ const env={AI:{run:async()=>({translated_text:"ایران اعلام کرد مذاکرات در روز ۲۱ آغاز می شود."})}};
+ assert.equal(await translatePart(env,"Iran said talks start on day 21.","en"),"ایران اعلام کرد مذاکرات در روز ۲۱ آغاز می شود.");
+ assert.equal(isPersian("Iran says talks start tomorrow"),false);
+ await assert.rejects(translatePart(env,"Iran said talks start on day 22.","en"));
+ await assert.rejects(translatePart({},"Iran says talks begin.","en"));
 });
