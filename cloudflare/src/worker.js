@@ -1,6 +1,6 @@
 import {readMedia,charge,record,historyPage} from "./delivery.js";
 import {admin} from "./dashboard.js";
-const VERSION="rf-20261218-2";
+const VERSION="rf-20261218-3";
 // Cloudflare Workers + SQLite Durable Object. No credentials in source.
 import { DurableObject } from "cloudflare:workers";
 import { XMLParser } from "fast-xml-parser";
@@ -124,7 +124,11 @@ function numericClaims(s){
 async function translatePart(env,text,lang){
  const input=plain(text);if(!input)return "";
  if(!env.AI)throw Error("translation unavailable");
- const result=await env.AI.run("@cf/meta/m2m100-1.2b",{text:input,source_lang:lang,target_lang:"fa"});
+ let timer,result;
+ try{
+  result=await Promise.race([env.AI.run("@cf/meta/m2m100-1.2b",{text:input,source_lang:lang,target_lang:"fa"}),
+   new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("translation timeout")),5000)})]);
+ }finally{clearTimeout(timer);}
  const output=plain(result?.translated_text??result?.translation_text??"");
  if(!isPersian(output)||/[a-z]{3,}\s+[a-z]{3,}/i.test(output)||numericClaims(input)!==numericClaims(output))throw Error("translation validation failed");
  return output;
@@ -159,7 +163,7 @@ function foreignFormat(x){
  return msg.replace(/^🔘/u,"🔘"+x.name+" گزارش داد: ").replace("\n@Rasadefori","\n⭐ تایید نشده\n@Rasadefori");
 }
 async function prepareForeign(env,storage,items,stats){
- const output=[];let newCalls=0;
+ const output=[];let newCalls=0;const until=Date.now()+10000;
  const candidates=items.filter(x=>FOREIGN_TOPIC.test(x.title+" "+x.body)&&!FOREIGN_SKIP.test(x.title+" "+x.body)).sort((a,b)=>b.stamp-a.stamp).slice(0,20);
  for(const x of candidates){
   const k="translation:"+await sha(x.link+"|"+x.title+"|"+x.body);
@@ -167,7 +171,7 @@ async function prepareForeign(env,storage,items,stats){
    let cached=await storage.get(k);
    if(cached?.failed&&Date.now()-cached.at<900000){stats.translation_failed++;continue;}
    if(!cached||cached.failed){
-    if(newCalls>=6)continue;
+    if(newCalls>=6||Date.now()>=until){stats.quota_skipped++;continue;}
     const rawTitle=plain(x.title);if(rawTitle.length>480)continue;
     const rawBody=boundedExcerpt(x.body,600);
     const cost=rawBody?2:1;
@@ -351,7 +355,7 @@ export class NewsEngine extends DurableObject {
  async fetch(request){
   const url=new URL(request.url),path=url.pathname,db=this.ctx.storage;
   const status=async()=>({version:VERSION,cycle:await db.get("cycle_status")||null,last_delivery:await db.get("last_delivery")||null});
-  if(path==="/status")return Response.json(await status());
+  if(path==="/status")return Response.json({...await status(),last_complete:await db.get("finished")||null});
   if(path==="/latest")return Response.json({text:await db.get("latest_news")||""});
   if(path==="/admin/data"){
    const page=Math.min(4,Math.max(0,parseInt(url.searchParams.get("page"))||0));
@@ -385,7 +389,11 @@ export class NewsEngine extends DurableObject {
    }
    if(path==="/members")return Response.json(await this.memberCycle());
    if(path!=="/run")return new Response(null,{status:404});
-   await db.put("cycle_status",{at:new Date().toISOString(),stage:"started"});
+   const previous=await db.get("cycle_status");
+   if(previous?.stage&&previous.stage!=="finished"&&previous.status!=="error"){
+    await db.put("errors",[{at:previous.at,reason:"interrupted_"+previous.stage},...(await db.get("errors")||[])].slice(0,30));
+   }
+   await db.put("cycle_status",{at:new Date().toISOString(),stage:"fetching"});
    const result=await this.cycle();
    const finished={...result,at:new Date().toISOString(),stage:"finished"};
    await db.put("cycle_status",finished);
@@ -474,13 +482,21 @@ export class NewsEngine extends DurableObject {
   for(let i=0;i<(state.parts||0);i++)for(const key of await db.get("keys:"+i)||[])known.add(key);
   const tasks=[...FEEDS.map(x=>()=>rss(...x)),...CHANNELS.map(x=>()=>channel(...x))];
   // Limit simultaneous feed requests to avoid exceeding Worker connection limits.
-  const results=[];
-  for(let i=0;i<tasks.length;i+=5)results.push(...await Promise.all(tasks.slice(i,i+5).map(run=>run())));
+  const results=new Array(tasks.length);
+  let cursor=0;
+  await Promise.all(Array.from({length:5},async()=>{
+   while(cursor<tasks.length){
+    const i=cursor++;
+    results[i]=await tasks[i]();
+   }
+  }));
+  await db.put("cycle_status",{at:new Date().toISOString(),stage:"translating",fetched:results.flat().length});
   const fresh=results.flat().filter(x=>x.title.length<=1600&&x.body.length<=12000&&x.stamp>=now-4500&&x.stamp<=now+300&&/^https?:\/\//.test(x.link));
   const domestic=fresh.filter(x=>!x.lang||x.lang==="fa");
   const foreign=fresh.filter(x=>x.lang&&x.lang!=="fa");
   const translationStats={quota_skipped:0,foreign_received:foreign.length,translated:0,translation_failed:0,corroborated:0,unverified:0};
   const translated=await prepareForeign(this.env,this.ctx.storage,foreign,translationStats);
+  await db.put("cycle_status",{at:new Date().toISOString(),stage:"ranking",...translationStats});
   const pool=[...domestic,...translated];
   for(const x of translated){x.corroboration=compareCoverage(x,pool);x.groups=coverageGroups(x,pool);if(x.corroboration.length)translationStats.corroborated++;translationStats.unverified++;}
   const candidates=pool.filter(x=>!x.foreign||!conflict(x,pool));
