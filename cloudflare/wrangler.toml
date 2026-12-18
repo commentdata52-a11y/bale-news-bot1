@@ -1,0 +1,19 @@
+name = "news-78900000"
+main = "src/worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+keep_vars = true
+
+[triggers]
+crons = ["* * * * *"]
+
+[vars]
+PUBLISH_ENABLED = "no"
+BALE_CHAT_ID = "@78900000"
+
+[durable_objects]
+bindings = [{ name = "NEWS_ENGINE", class_name = "NewsEngine" }]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["NewsEngine"]
