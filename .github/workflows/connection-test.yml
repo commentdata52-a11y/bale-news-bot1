@@ -1,0 +1,29 @@
+name: Bale connection test
+on:
+  push:
+    paths:
+      - '.github/workflows/connection-test.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      BALE_TOKEN: ${{ secrets.BALE_TOKEN }}
+      BALE_CHAT_ID: ${{ secrets.BALE_CHAT_ID }}
+      TEST_ONLY: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install 'feedparser==6.0.11' 'requests==2.32.5'
+      - name: Verify secret is configured
+        run: |
+          if [ -z "$BALE_TOKEN" ]; then
+            echo "BALE_TOKEN missing"
+            exit 1
+          fi
+      - run: python news_bot.py
