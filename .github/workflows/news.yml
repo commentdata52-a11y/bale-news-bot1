@@ -1,4 +1,4 @@
-name: Rasadefori live news - five per batch
+name: Rasadefori live news - final editorial format
 on:
   push:
     paths:
@@ -10,7 +10,7 @@ on:
       test_only:
         description: 'Send a test message instead of news'
         type: boolean
-        default: true
+        default: false
 permissions:
   contents: write
 concurrency:
