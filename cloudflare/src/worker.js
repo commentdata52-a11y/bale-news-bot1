@@ -46,7 +46,7 @@ function mediaList(entries,base){
   const type=String(item.type??"").toLowerCase(),path=new URL(url).pathname;
   const kind=type==="video"||type.startsWith("video/")||/\.mp4$/i.test(path)?"video":type==="image"||type.startsWith("image/")||/\.(?:jpe?g|png|webp)$/i.test(path)?"photo":"";
   if(!kind||kind==="video"&&type&&type!=="video"&&type!=="video/mp4"&&!/\.mp4$/i.test(path))continue;
-  const size=Number(item.size)||0;if(size>(kind==="video"?20:5)*1024*1024)continue;
+  const size=Number(item.size)||0;if(size>(kind==="video"?50:5)*1024*1024)continue;
   if(!out.some(x=>x.url===url))out.push({kind,url});
  }
  return out.sort((a,b)=>Number(b.kind==="video")-Number(a.kind==="video")).slice(0,3);
