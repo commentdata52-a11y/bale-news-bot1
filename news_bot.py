@@ -260,7 +260,7 @@ def run_once(token,chat):
     message=prefix+title
     if excerpt:
         message+="\n\n▪️ "+excerpt
-    message+="\n\nمنبع: "+source+"\n"+link+"\n\n"+" ".join("#"+t for t in tags)+"\n\n"+SIGNATURE
+    message+="\n\n"+" ".join("#"+t for t in tags)+"\n\n"+SIGNATURE
     send(token,chat,message)
     state["keys"]=(state.get("keys",[])+keys)[-6000:]
     state["recent"]=([x for x in state.get("recent",[]) if x["at"]>=now-12*3600]+[{"at":now,"words":sorted(sig)}])[-350:]
