@@ -42,5 +42,10 @@ jobs:
           p.feed('<div class="tgme_widget_message" data-post="mehrnews/123"><div class="tgme_widget_message_text">خبر مهم<br>شرح خبر</div><time datetime="2026-12-18T10:00:00+00:00"></time></div>')
           p.finish()
           assert len(p.items)==1 and p.items[0]["stamp"] and "شرح خبر" in "".join(p.items[0]["parts"])
+          from news_bot import format_news
+          sample=format_news("مقام مسئول هشدار داد افزایش حملات سایبری می‌تواند دسترسی مردم به حساب‌های بانکی را مختل کند.", "این اختلال ممکن است در هفته‌های آینده رخ دهد. برداشت پول نقد نیز ممکن است با محدودیت مواجه شود.", ["امنیتی","سایبری"])
+          assert sample.startswith("🔘مقام مسئول هشدار داد *افزایش"), sample
+          assert sample.count("*")==2 and "برداشت پول نقد" in sample and "هفته‌های آینده" in sample, sample
+          assert sample.endswith("@Rasadefori") and "#سایبری" in sample and "منبع:" not in sample, sample
           print("Editorial and parser fixture checks passed.")
           PY
