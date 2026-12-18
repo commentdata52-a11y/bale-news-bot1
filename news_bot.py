@@ -342,6 +342,9 @@ def run_once(token,chat):
 
 
 def main():
+    if os.getenv("GITHUB_ACTIONS") == "true":
+        print("Legacy publisher retired. Cloudflare owns the trial and delivery history.")
+        return
     token=os.environ.get("BALE_TOKEN","").strip()
     chat=os.environ.get("BALE_CHAT_ID","").strip() or "@78900000"
     if not token:

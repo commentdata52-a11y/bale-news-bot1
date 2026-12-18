@@ -1,3 +1,6 @@
+import {readMedia,charge,record,historyPage} from "./delivery.js";
+import {admin} from "./dashboard.js";
+const VERSION="rf-20261218-2";
 // Cloudflare Workers + SQLite Durable Object. No credentials in source.
 import { DurableObject } from "cloudflare:workers";
 import { XMLParser } from "fast-xml-parser";
@@ -12,7 +15,12 @@ const FEEDS = [
  ["فارس","https://farsnews.ir/rss"],
  ["خبرآنلاین","https://www.khabaronline.ir/rss"],
  ["تابناک","https://www.tabnak.ir/fa/rss/allnews"],
- ["عصر ایران","https://www.asriran.com/fa/rss/allnews"]
+ ["عصر ایران","https://www.asriran.com/fa/rss/allnews"],
+ ["بی‌بی‌سی","https://feeds.bbci.co.uk/news/world/rss.xml","en"],
+ ["الجزیره انگلیسی","https://www.aljazeera.com/xml/rss/all.xml","en"],
+ ["فرانس ۲۴ انگلیسی","https://www.france24.com/en/rss","en"],
+ ["دویچه وله","https://rss.dw.com/rdf/rss-en-world","en"],
+ ["گاردین","https://www.theguardian.com/world/rss","en"]
 ];
 const CHANNELS=[
  ["خبرگزاری صداوسیما","iribnews"],
@@ -46,11 +54,11 @@ const overlap=(a,b)=>{let n=0;for(const w of a)if(b.has(w))n++;return n;};
 const similar=(a,b)=>overlap(a,b)>=4&&overlap(a,b)/Math.max(1,Math.min(a.size,b.size))>=.78;
 function entity(s){return String(s??"").replace(/&(?:#(\d+)|#x([\da-f]+)|amp|lt|gt|quot|apos|nbsp);/gi,(m,d,h)=>{if(d||h){try{return String.fromCodePoint(d?Number(d):parseInt(h,16));}catch{return "";}}return ({"&amp;":"&","&lt;":"<","&gt;":">","&quot;":'"',"&apos;":"'","&nbsp;":" "})[m.toLowerCase()]??m;});}
 function clean(s){return entity(String(s??"").replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g,"$1").replace(/<br\s*\/?>|<\/p>/gi,"\n").replace(/<[^>]*>/g," ")).trim();}
-function plain(s){return clean(s).replace(/https?:\/\/\S+|(?:^|\s)@[\w_]+|#[\p{L}\p{N}_\u200c]+/gu," ").replace(/^[\s🔘▪️🔴🔹🔸📌]+/u,"").replace(/[*ـ\x60]/gu,"").replace(/\s+/g," ").trim().replace(BOILER,"").trim();}
-function score(title,body){const h=norm(title),w=norm(title+" "+body);if(any(w,exclude)||any(h,reject))return 0;const scores=topics.map(t=>t.reduce((n,x)=>n+(has(h,x)?4:0)+(has(w,x)?1:0),0)).filter(Boolean).sort((a,b)=>b-a);if(!scores.length)return 0;let p=Math.min(9,scores[0])+Math.min(3,scores.length-1)+(any(w,actions)?2:0);if(any(h,urgent)&&!any(h,uncertain))p+=9;else if(any(h,uncertain))p-=2;return p;}
+function plain(s){return clean(s).replace(/https?:\/\/\S+|(?:^|\s)@[\w_]+|#[\p{L}\p{N}_\u200c]+/gu," ").replace(/^[\s🔘▪️🔴🔹🔸📌]+/u,"").replace(/[🔺▪️#]/gu," ").replace(/[*ـ\x60]/gu,"").replace(/\s+/g," ").trim().replace(BOILER,"").trim();}
+function score(title,body){const h=norm(title),w=norm(title+" "+body);if(any(w,exclude)||any(w,reject))return 0;const scores=topics.map(t=>t.reduce((n,x)=>n+(has(h,x)?4:0)+(has(w,x)?1:0),0)).filter(Boolean).sort((a,b)=>b-a);if(!scores.length)return 0;let p=Math.min(9,scores[0])+Math.min(3,scores.length-1)+(any(w,actions)?2:0);if(any(h,urgent)&&!any(h,uncertain))p+=9;else if(any(h,uncertain))p-=2;return p;}
 function sentences(s){return String(s??"").split(/(?<=[.!؟؛])\s+|\n+/u).map(plain).filter(Boolean);}
 function highlight(s){const m=/(?:هشدار داد|اعلام کرد|خبر داد|تاکید کرد|تأکید کرد|تصریح کرد|توضیح داد|گفت|نوشت|افزود|اظهار کرد|ادعا کرد|تایید کرد|تأیید کرد|تکذیب کرد|گزارش داد)(?:\s*[:：،]\s*|\s+)(?:که\s+)?/u.exec(s);let pre="",core=s;if(m&&m.index>=3&&m.index<=180&&s.slice(m.index+m[0].length).trim().length>=18){pre=s.slice(0,m.index+m[0].length).trim()+" ";core=s.slice(m.index+m[0].length).trim();}const end=/[.؟!؛]$/u.test(core)?core.slice(-1):"";if(end)core=core.slice(0,-1);return pre+"*"+core.trim()+"*"+end;}
-function format(title,body){title=plain(title);if(!title||PUBLISHER.test(title)||any(norm(title+" "+body),exclude))return "";if(title.length>750)title=sentences(title).find(x=>x.length>=18&&x.length<=750&&!PUBLISHER.test(x))||"";if(!title)return "";let used=words(title),details=[];for(const c of sentences(body)){if(c.length<18||c.length>520||PUBLISHER.test(c)||norm(title).includes(norm(c)))continue;let cw=words(c);if(!details.length&&used.size>=4&&overlap(cw,used)/used.size>=.85&&c.length>title.length+20){title=c;used=cw;continue;}if(cw.size-overlap(cw,used)<3||details.some(x=>similar(cw,words(x))))continue;if(title.length+details.join(" ").length+c.length+3>750)continue;details.push(c);for(const w of cw)used.add(w);if(details.length>=3)break;}let out=highlight(title);if(details.length)out+=(/[.؟!؛:]$/u.test(title)?" ":". ")+details.join(" ");if(!/[.؟!؛]$/u.test(out))out+=".";return "🔘"+out+"\n@Rasadefori";}
+function format(title,body){title=plain(title);if(!title||PUBLISHER.test(title)||any(norm(title+" "+body),exclude))return "";if(title.length>750)title=sentences(title).find(x=>x.length>=18&&x.length<=750&&!PUBLISHER.test(x))||"";if(!title)return "";let used=words(title),details=[];for(const c of sentences(body)){if(c.length<18||c.length>520||PUBLISHER.test(c)||norm(title).includes(norm(c)))continue;let cw=words(c);if(!details.length&&used.size>=4&&overlap(cw,used)/used.size>=.85&&c.length>title.length+20){title=c;used=cw;continue;}if(cw.size-overlap(cw,used)<3||details.some(x=>similar(cw,words(x))))continue;if(title.length+details.join(" ").length+c.length+3>750)continue;details.push(c);for(const w of cw)used.add(w);if(details.length>=3)break;}let out=highlight(title);if(details.length)out+=(/[.؟!؛:]$/u.test(title)?"":".")+"\n▪️"+details.join("\n▪️");if(!/[.؟!؛]$/u.test(out))out+=".";return "🔘"+out+"\n@Rasadefori";}
 const parser=new XMLParser({ignoreAttributes:false,parseTagValue:false,processEntities:false});
 const arr=x=>Array.isArray(x)?x:x?[x]:[];
 const val=x=>typeof x==="object"&&x!==null?String(x["#text"]??x["@_href"]??""):String(x??"");
@@ -100,8 +108,8 @@ function telegramMedia(chunk,base){
  return mediaList(rows,base);
 }
 async function fetchText(url){const r=await fetch(url,{headers:{"User-Agent":"RasadeforiNews/1.0"},signal:AbortSignal.timeout(10000)});if(!r.ok)throw Error("HTTP "+r.status);const s=await r.text();if(s.length>1500000)throw Error("Feed too large");return s;}
-async function rss(name,url){try{const doc=parser.parse(await fetchText(url));const entries=arr(doc?.rss?.channel?.item??doc?.feed?.entry);return entries.slice(0,35).map(e=>({title:clean(val(e.title)),body:clean(val(e.description??e.summary??e["content:encoded"]??e.content)),link:val(arr(e.link)[0]),media:rssMedia(e,url),stamp:Date.parse(val(e.pubDate??e.published??e.updated))/1000,name}));}catch{console.log("RSS unavailable:",name);return [];}}
-async function channel(name,id,lang="fa"){try{const html=await fetchText("https://t.me/s/"+id);const blocks=html.split(/<div\b(?=[^>]*\bdata-post=")[^>]*>/gi);const ids=[...html.matchAll(/<div\b(?=[^>]*\bdata-post=")[^>]*\bdata-post="([^"]+)"[^>]*>/gi)];const result=[];for(let i=1;i<blocks.length;i++){const post=ids[i-1]?.[1]??"";if(!post.toLowerCase().startsWith(id.toLowerCase()+"/"))continue;const chunk=blocks[i];const date=chunk.match(/<time\b[^>]*datetime="([^"]+)"/i)?.[1];const text=chunk.match(/<div\b[^>]*class="[^"]*\btgme_widget_message_text\b[^"]*"[^>]*>([\s\S]*?)<\/div>/i)?.[1];if(!date||!text)continue;const lines=clean(text).split("\n").map(x=>x.trim()).filter(x=>x&&!/^[@#]|^https?:/u.test(x));if(lines[0])result.push({title:lines[0],body:lines.slice(1).join("\n"),link:"https://t.me/"+post,media:telegramMedia(chunk,"https://t.me/"+post),stamp:Date.parse(date)/1000,name,lang});}return result.slice(-25);}catch{console.log("Public channel unavailable:",name);return [];}}
+async function rss(name,url,lang="fa"){try{const doc=parser.parse(await fetchText(url));const entries=arr(doc?.rss?.channel?.item??doc?.feed?.entry??doc?.["rdf:RDF"]?.item);return entries.slice(0,35).map(e=>({title:clean(val(e.title)),body:clean(val(e.description??e.summary??e["content:encoded"]??e.content)),link:val(arr(e.link)[0]),media:rssMedia(e,url),stamp:Date.parse(val(e.pubDate??e.published??e.updated??e["dc:date"]))/1000,name,lang}));}catch{console.log("RSS unavailable:",name);return Object.assign([],{error:"fetch_or_parse"});}}
+async function channel(name,id,lang="fa"){try{const html=await fetchText("https://t.me/s/"+id);const blocks=html.split(/<div\b(?=[^>]*\bdata-post=")[^>]*>/gi);const ids=[...html.matchAll(/<div\b(?=[^>]*\bdata-post=")[^>]*\bdata-post="([^"]+)"[^>]*>/gi)];const result=[];for(let i=1;i<blocks.length;i++){const post=ids[i-1]?.[1]??"";if(!post.toLowerCase().startsWith(id.toLowerCase()+"/"))continue;const chunk=blocks[i];const date=chunk.match(/<time\b[^>]*datetime="([^"]+)"/i)?.[1];const text=chunk.match(/<div\b[^>]*class="[^"]*\btgme_widget_message_text\b[^"]*"[^>]*>([\s\S]*?)<\/div>/i)?.[1];if(!date||!text)continue;const lines=clean(text).split("\n").map(x=>x.trim()).filter(x=>x&&!/^[@#]|^https?:/u.test(x));if(lines[0])result.push({title:lines[0],body:lines.slice(1).join("\n"),link:"https://t.me/"+post,media:telegramMedia(chunk,"https://t.me/"+post),stamp:Date.parse(date)/1000,name,lang});}return result.slice(-25);}catch{console.log("Public channel unavailable:",name);return Object.assign([],{error:"fetch_or_parse"});}}
 async function sha(s){return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s))),x=>x.toString(16).padStart(2,"0")).join("");}
 // Translation is deliberately fail-closed. Only public headline/excerpt is sent to AI.
 const FOREIGN_TOPIC=/\b(iran|iranian|tehran|hormuz|israel|israeli|gaza|palestin\w*|lebanon|hezbollah|yemen|houthi\w*|syria|iraq|qatar|saudi|ukrain\w*|russia\w*|china|trump|washington|pentagon|nuclear|sanction\w*|ceasefire|missile\w*|military|diplomac\w*|oil|opec|tariff\w*|central bank|united nations)\b/i;
@@ -118,7 +126,7 @@ async function translatePart(env,text,lang){
  if(!env.AI)throw Error("translation unavailable");
  const result=await env.AI.run("@cf/meta/m2m100-1.2b",{text:input,source_lang:lang,target_lang:"fa"});
  const output=plain(result?.translated_text??result?.translation_text??"");
- if(!isPersian(output)||numericClaims(input)!==numericClaims(output))throw Error("translation validation failed");
+ if(!isPersian(output)||/[a-z]{3,}\s+[a-z]{3,}/i.test(output)||numericClaims(input)!==numericClaims(output))throw Error("translation validation failed");
  return output;
 }
 function boundedExcerpt(text,limit){
@@ -131,6 +139,18 @@ function compareCoverage(x,others){
  const a=words(x.title),nums=numericClaims(x.title);
  return [...new Set(others.filter(y=>y.name!==x.name&&Math.abs(y.stamp-x.stamp)<=4500&&numericClaims(y.title)===nums&&similar(a,words(y.title))).map(y=>y.name))];
 }
+// Shared agencies and identical copy are evidence of syndication only.
+function coverageGroups(x,pool){
+ const agencies=[[/\breuters\b|رویترز/i,"رویترز"],[/\bafp\b|فرانس پرس/i,"فرانس پرس"],[/associated press|\bAP\b|آسوشیتد پرس/,"آسوشیتد پرس"]];
+ const origin=y=>agencies.find(([re])=>re.test([y.original,y.title,y.body].join(" ")))?.[1];
+ const same=[],other=[];
+ for(const y of pool){
+  if(!x.corroboration.includes(y.name)||!similar(words(x.title),words(y.title)))continue;
+  const shared=origin(x)&&origin(x)===origin(y)||norm(x.title)===norm(y.title);
+  (shared?same:other).push(y.name);
+ }
+ return {shared:[...new Set(same)],unresolved:[...new Set(other)].filter(n=>!same.includes(n))};
+}
 function foreignFormat(x){
  const msg=format(x.title,x.body);
  if(!msg)return "";
@@ -140,52 +160,83 @@ function foreignFormat(x){
 }
 async function prepareForeign(env,storage,items,stats){
  const output=[];let newCalls=0;
- const candidates=items.filter(x=>FOREIGN_TOPIC.test(x.title+" "+x.body)&&!FOREIGN_SKIP.test(x.title)).sort((a,b)=>b.stamp-a.stamp).slice(0,20);
+ const candidates=items.filter(x=>FOREIGN_TOPIC.test(x.title+" "+x.body)&&!FOREIGN_SKIP.test(x.title+" "+x.body)).sort((a,b)=>b.stamp-a.stamp).slice(0,20);
  for(const x of candidates){
-  const k="translation:"+await sha(x.link+"|"+x.title);
+  const k="translation:"+await sha(x.link+"|"+x.title+"|"+x.body);
   try{
    let cached=await storage.get(k);
-   if(!cached){
-    if(newCalls>=6)continue;newCalls++;
+   if(cached?.failed&&Date.now()-cached.at<900000){stats.translation_failed++;continue;}
+   if(!cached||cached.failed){
+    if(newCalls>=6)continue;
     const rawTitle=plain(x.title);if(rawTitle.length>480)continue;
     const rawBody=boundedExcerpt(x.body,600);
+    const cost=rawBody?2:1;
+    if(newCalls+cost>6||!await charge(storage,"translations",Number(env.TRANSLATION_DAILY_LIMIT??300),cost)){stats.quota_skipped++;continue;}
+    newCalls+=cost;
     const title=await translatePart(env,rawTitle,x.lang);
     const body=rawBody?await translatePart(env,rawBody,x.lang):"";
-    cached={title,body,at:Date.now()};
+    cached={title,body,at:Date.now()};stats.newTranslations=(stats.newTranslations||0)+1;
     await storage.put(k,cached);
+    const index=(await storage.get("translations")||[]).filter(key=>key!==k);
+    if(index.length>=500)await storage.delete(index.splice(0,index.length-499));
+    await storage.put("translations",[...index,k]);
    }
-   output.push({...x,title:cached.title,body:cached.body,foreign:true});
-  }catch{stats.translation_failed++;}
+   output.push({...x,original:x.title+" "+x.body,title:cached.title,body:cached.body,foreign:true});
+  }catch{
+   stats.translation_failed++;
+   await storage.put(k,{failed:true,at:Date.now()});
+   const index=await storage.get("translations")||[];
+   if(!index.includes(k)){
+    if(index.length>=500)await storage.delete(index.splice(0,index.length-499));
+    await storage.put("translations",[...index,k]);
+   }
+  }
  }
  stats.translated=output.length;
  return output;
 }
 function needsWatermark(x){return x?.foreign===true&&Array.isArray(x.corroboration)&&x.corroboration.length===0;}
-async function watermarkPhoto(env,url){
- if(!env.IMAGES||!mediaURL(url,url))return null;
+async function watermarkPhoto(env,data){
+ if(!env.IMAGES)return null;
  try{
-  const r=await fetch(url,{redirect:"error",signal:AbortSignal.timeout(10000)});
-  if(!r.ok||!r.body||!/^image\/(?:jpeg|png|webp)$/i.test((r.headers.get("content-type")||"").split(";")[0]))return null;
-  if(Number(r.headers.get("content-length")||0)>5*1024*1024)return null;
-  const data=await r.blob();if(!data.size||data.size>5*1024*1024)return null;
   const label="@rasadefori";
   // A small high-contrast signature: navy shadow, warm cream text, no cropping.
   const out=await env.IMAGES.input(data.stream()).transform({width:1080,fit:"scale-down"})
     .draw(env.IMAGES.text(label,{color:"#082e43",size:30}),{bottom:15,right:17,opacity:0.95})
     .draw(env.IMAGES.text(label,{color:"#ffe1a0",size:30}),{bottom:17,right:19})
     .output({format:"image/jpeg",quality:86});
-  const result=await out.response().blob();
-  return result.size>0&&result.size<=5*1024*1024?result:null;
+  return await readMedia(out.response(),"photo");
  }catch{return null;}
 }
-async function baleRequest(env,method,body){
- const r=await fetch("https://tapi.bale.ai/bot"+env.BALE_TOKEN+"/"+method,{method:"POST",headers:body instanceof FormData?{}:{"Content-Type":"application/json"},body:body instanceof FormData?body:JSON.stringify(body),signal:AbortSignal.timeout(20000)});
+async function prepareMedia(env,media,mark,storage){
+ for(const m of media.slice(0,2)){
+  if(!mediaURL(m.url,m.url)||mark&&m.kind==="photo"&&!env.IMAGES)continue;
+  try{
+   let blob=await readMedia(await fetch(m.url,{redirect:"error",signal:AbortSignal.timeout(12000)}),m.kind);
+   if(!blob)continue;
+   const marked=mark&&m.kind==="photo";
+   if(marked){
+    if(!env.IMAGES||storage&&!await charge(storage,"images",Number(env.IMAGE_DAILY_LIMIT??100)))continue;
+    blob=await watermarkPhoto(env,blob);
+    if(!blob)continue;
+   }
+   return {blob,kind:m.kind,marked};
+  }catch{ /* No request has reached Bale yet. */ }
+ }
+ return null;
+}
+async function baleRequest(env,method,body,receipt){
+ if(env.enforceTrial&&!trialOpen())throw Error("expired");
+ const r=await fetch("https://tapi.bale.ai/bot"+env.BALE_TOKEN+"/"+method,{method:"POST",redirect:"error",headers:body instanceof FormData?{}:{"Content-Type":"application/json"},body:body instanceof FormData?body:JSON.stringify(body),signal:AbortSignal.timeout(20000)});
  let res;try{res=await r.json();}catch{}
- if(r.ok&&res?.ok)return true;
- // A definite rejection permits fallback; uncertain delivery must never be retried.
- if([400,413,415,422].includes(r.status)&&res?.ok===false)return false;
- if(r.ok&&res?.ok===false&&[400,413,415,422].includes(Number(res.error_code)))return false;
- throw Error("Bale request not confirmed: "+r.status);
+ if(r.ok&&res?.ok===true){
+  receipt.messageId=String(res.result?.message_id??"").slice(0,30);
+  return true;
+ }
+ const code=r.ok?Number(res?.error_code):r.status;
+ if(res?.ok===false&&[400,413,415,422].includes(code)){receipt.rejected=code;return false;}
+ if(code===429)receipt.retryAfter=Math.max(60,Number(res?.parameters?.retry_after)||60);
+ throw Error([401,403,429].includes(code)?"bale_"+code:"unknown");
 }
 // Explicit destinations only; becoming a channel admin never opts a channel in.
 function destinations(env){
@@ -200,32 +251,42 @@ function destinations(env){
  }
  return out;
 }
-async function sendToChannels(env,text,media=[],mark=false){
+async function sendToChannels(env,text,media=[],mark=false,storage=null,progress=null){
  const results=[];
+ if(!trialOpen())return results;
+ const prepared=await prepareMedia(env,media,mark,storage);
  for(const chat of destinations(env)){
-  if(!trialOpen())break;
-  try{const kind=await send({...env,BALE_CHAT_ID:chat},text,media,mark);results.push({ok:true,kind});}
-  catch{results.push({ok:false});console.log("Destination delivery failed");}
+  if(!trialOpen()||storage&&await storage.get("paused"))break;
+  const receipt={chat};
+  if(media.length&&!prepared)receipt.mediaSkipped=true;
+  const key="delay:"+chat.toLowerCase();
+  try{
+   if(storage&&(await storage.get(key))>Date.now())throw Error("cooldown");
+   const kind=await deliver({...env,enforceTrial:true,BALE_CHAT_ID:chat},text,prepared,receipt);
+   results.push({...receipt,ok:true,kind});
+  }catch(e){
+   if(storage&&receipt.retryAfter)await storage.put(key,Date.now()+receipt.retryAfter*1000);
+   results.push({...receipt,ok:false,error:/^(bale_\d+|expired|cooldown|rejected)$/.test(e.message)?e.message:"unknown"});
+  }
+  if(progress)await progress(results);
  }
  return results;
 }
 async function send(env,text,media=[],mark=false){
+ return deliver(env,text,await prepareMedia(env,media,mark),{});
+}
+async function deliver(env,text,prepared,receipt){
  const chat_id=env.BALE_CHAT_ID||"@78900000";
- // Keep the approved text and footer unchanged as the caption.
- for(const m of media.slice(0,2)){
-  const field=m.kind==="video"?"video":"photo";
-  if(mark&&field==="photo"){
-   const image=await watermarkPhoto(env,m.url);
-   if(!image){console.log("Watermark unavailable; skip unmarked photo");continue;}
-   const form=new FormData();form.append("chat_id",String(chat_id));form.append("from_chat_id",String(chat_id));form.append("caption",text);form.append("photo",image,"rasadefori.jpg");
-   if(await baleRequest(env,"sendPhoto",form))return "watermarked_photo";
-   continue;
-  }
-  const body={chat_id,[field]:m.url,caption:text};
-  if(field==="photo")body.from_chat_id=chat_id;
-  if(await baleRequest(env,field==="video"?"sendVideo":"sendPhoto",body))return field;
+ if(prepared){
+  const {blob,kind,marked}=prepared;
+  const form=new FormData();
+  form.append("chat_id",chat_id);
+  if(kind==="photo")form.append("from_chat_id",chat_id);
+  form.append("caption",text);
+  form.append(kind,blob,"rasadefori."+blob.type.split("/")[1].replace("jpeg","jpg"));
+  if(await baleRequest(env,kind==="video"?"sendVideo":"sendPhoto",form,receipt))return marked?"watermarked_photo":kind;
  }
- if(!await baleRequest(env,"sendMessage",{chat_id,text}))throw Error("Bale rejected text");
+ if(!await baleRequest(env,"sendMessage",{chat_id,text},receipt))throw Error("rejected");
  return "text";
 }
 // Membership is checked live for every private bot request; never grant access on API failure.
@@ -272,9 +333,107 @@ async function handlePrivateUpdate(env,u){
  const reply=memberReply(status,env,latest);
  await botAPI(env,"sendMessage",{chat_id:m.chat.id,...reply});
 }
+async function saveState(db,state){
+ const keys=state.keys.slice(-6000);
+ const parts=Math.ceil(keys.length/1000);
+ const batch={state:{parts,urgent_at:state.urgent_at??0,recent:(state.recent||[]).slice(-100).map(x=>({at:x.at,words:x.words.slice(0,35).map(w=>w.slice(0,10))}))}};
+ for(let i=0;i<parts;i++)batch["keys:"+i]=keys.slice(i*1000,i*1000+1000);
+ await db.put(batch);
+}
+function conflict(x,pool){
+ const sig=words(x.title);
+ return pool.some(y=>y!==x&&/تکذیب|رد کرد|صحت ندارد|کذب|واقعیت ندارد/.test(y.title+" "+y.body)
+  &&overlap(sig,words(y.title+" "+y.body))>=Math.max(3,Math.ceil(sig.size*.55)));
+}
+function immediate(x){return any(norm(x.title),urgent)&&!any(norm(x.title),uncertain)&&x.points>=14;}
 export class NewsEngine extends DurableObject {
  constructor(ctx,env){super(ctx,env);this.ctx=ctx;this.env=env;this.running=false;}
- async fetch(request){const path=new URL(request.url).pathname;if(path==="/status")return Response.json({cycle:await this.ctx.storage.get("cycle_status")||null,last_delivery:await this.ctx.storage.get("last_delivery")||null});if(path==="/latest")return Response.json({text:await this.ctx.storage.get("latest_news")||""});if(this.running)return new Response("Already running");this.running=true;try{if(path==="/members")return Response.json(await this.memberCycle());await this.ctx.storage.put("cycle_status",{at:new Date().toISOString(),stage:"started"});const result=await this.cycle();await this.ctx.storage.put("cycle_status",{...result,at:new Date().toISOString(),stage:"finished"});return Response.json(result);}catch(e){const msg=String(e?.message??"");const reason=/Bale (?:request not confirmed|rejected text)/.test(msg)?msg:/Previous history unavailable/.test(msg)?"history_unavailable":/timeout|aborted/i.test(msg)?"timeout":"internal_error";if(path!=="/members"){const prev=await this.ctx.storage.get("cycle_status");await this.ctx.storage.put("cycle_status",{...prev,status:"error",reason,at:new Date().toISOString()});}console.log("Cycle failed:",reason);return Response.json({status:"error",reason},{status:500});}finally{this.running=false;}}
+ async fetch(request){
+  const url=new URL(request.url),path=url.pathname,db=this.ctx.storage;
+  const status=async()=>({version:VERSION,cycle:await db.get("cycle_status")||null,last_delivery:await db.get("last_delivery")||null});
+  if(path==="/status")return Response.json(await status());
+  if(path==="/latest")return Response.json({text:await db.get("latest_news")||""});
+  if(path==="/admin/data"){
+   const page=Math.min(4,Math.max(0,parseInt(url.searchParams.get("page"))||0));
+   return Response.json({...await status(),...await historyPage(db,page),page,totals:await db.get("totals")||{},
+    paused:!!await db.get("paused"),enabled:this.enabled(),until:TRIAL_END,open:trialOpen(),
+    channels:destinations(this.env),disabled:await db.get("disabled")||[],lastCycle:await db.get("finished"),
+    errors:await db.get("errors")||[],usage:[await db.get("usage:translations"),await db.get("usage:images")]});
+  }
+  if(path==="/admin/stop"){await db.put("paused",true);return Response.json({ok:true});}
+  if(this.running)return Response.json({error:"busy"},{status:409});
+  this.running=true;
+  try{
+   if(path==="/admin/start"){
+    if(!trialOpen()||!this.enabled())return Response.json({error:"disabled"},{status:403});
+    await db.put("paused",false);return Response.json({ok:true});
+   }
+   if(path==="/admin/channels"){
+    const {disabled}=await request.json();
+    if(!Array.isArray(disabled)||disabled.some(c=>!destinations(this.env).includes(c)))return Response.json({error:"invalid"},{status:400});
+    await db.put("disabled",disabled);return Response.json({ok:true});
+   }
+   if(path==="/admin/test"){
+    const chat="@78900000";
+    if(!trialOpen()||!this.enabled()||await db.get("paused")||!(await this.active()).includes(chat))
+     return Response.json({error:"disabled"},{status:403});
+    if(Date.now()-(await db.get("testAt")||0)<60000||!await this.slot())return Response.json({error:"limit"},{status:429});
+    await db.put("testAt",Date.now());
+    const text="🔘*آزمون اتصال رصد فوری*\n@Rasadefori";
+    const results=await this.dispatch([chat],text,{name:"آزمون",test:true});
+    return Response.json({ok:!!results[0]?.ok,error:results[0]?.error});
+   }
+   if(path==="/members")return Response.json(await this.memberCycle());
+   if(path!=="/run")return new Response(null,{status:404});
+   await db.put("cycle_status",{at:new Date().toISOString(),stage:"started"});
+   const result=await this.cycle();
+   const finished={...result,at:new Date().toISOString(),stage:"finished"};
+   await db.put("cycle_status",finished);
+   await db.put("finished",finished);
+   return Response.json(result);
+  }catch(e){
+   const reason=/Previous history unavailable/.test(e.message)?"history_unavailable":/timeout|aborted/i.test(e.message)?"timeout":"internal_error";
+   const entry={status:"error",reason,path,at:new Date().toISOString()};
+   await db.put("errors",[entry,...(await db.get("errors")||[])].slice(0,30));
+   if(path==="/run")await db.put("cycle_status",entry);
+   return Response.json({error:reason},{status:500});
+  }finally{this.running=false;}
+ }
+ enabled(){return this.env.PUBLISH_ENABLED==="yes"&&!!this.env.BALE_TOKEN;}
+ async active(){
+  const disabled=await this.ctx.storage.get("disabled")||[];
+  return destinations(this.env).filter(c=>!disabled.some(d=>d.toLowerCase()===c.toLowerCase()));
+ }
+ async slot(){
+  const db=this.ctx.storage;
+  const times=(await db.get("slots")||[]).filter(t=>Date.now()-t<60000);
+  if(times.length>=5)return false;
+  await db.put("slots",[...times,Date.now()]);return true;
+ }
+ async count(delta){
+  const db=this.ctx.storage,totals=await db.get("totals")||{};
+  for(const [k,v] of Object.entries(delta))totals[k]=(totals[k]||0)+v;
+  await db.put("totals",totals);
+ }
+ async dispatch(channels,text,x){
+  const db=this.ctx.storage;
+  const event={at:new Date().toISOString(),source:x.name,text,channels,link:x.link,foreign:!!x.foreign,
+   groups:x.groups,coverage:x.corroboration||[],test:!!x.test,pending:true,results:[]};
+  event.id=await record(db,event);
+  const env={...this.env,BALE_CHAT_ID:channels[0],BALE_CHAT_IDS:channels.slice(1).join(",")};
+  const results=await sendToChannels(env,text,x.media,needsWatermark(x),db,async results=>{
+   event.results=results;
+   await db.put("post:"+event.id,event);
+  });
+  await db.put("post:"+event.id,{...event,pending:false,results});
+  if(!x.test){
+   const ok=results.filter(d=>d.ok);
+   await this.count({published:+!!ok.length,unverified:+(!!ok.length&&text.includes("⭐ تایید نشده")),
+    photos:ok.filter(d=>d.kind.endsWith("photo")).length,videos:ok.filter(d=>d.kind==="video").length,
+    failed:results.length-ok.length});
+  }
+  return results;
+ }
  async memberCycle(){
   if(this.env.PUBLISH_ENABLED!=="yes"||!this.env.BALE_TOKEN)return {status:"disabled"};
   const offset=await this.ctx.storage.get("member_offset")||0;
@@ -297,54 +456,67 @@ export class NewsEngine extends DurableObject {
  async cycle(){
   if(this.env.PUBLISH_ENABLED!=="yes"||!this.env.BALE_TOKEN)return {status:"disabled",published:0};
   if(!trialOpen())return {status:"trial_ended",published:0};
+  const db=this.ctx.storage;
+  if(await db.get("paused"))return {status:"paused",published:0};
+  const channels=await this.active();
+  if(!channels.length)return {status:"no_channels",published:0};
   let state=await this.ctx.storage.get("state");
   if(!state){
    // Import previous GitHub deduplication history on first run; fail closed if unavailable.
    const r=await fetch("https://raw.githubusercontent.com/commentdata52-a11y/bale-news-bot1/main/sent.json",{cache:"no-store"});
    if(!r.ok)throw Error("Previous history unavailable; do not publish until migration succeeds.");
    state=await r.json();if(Array.isArray(state))state={keys:state,recent:[],urgent_at:0};
-   await this.ctx.storage.put("state",state);
+   await saveState(db,state);
   }
   const now=Date.now()/1000;
   let recent=(state.recent??[]).filter(x=>x.at>=now-43200);
   const known=new Set(state.keys??[]);
+  for(let i=0;i<(state.parts||0);i++)for(const key of await db.get("keys:"+i)||[])known.add(key);
   const tasks=[...FEEDS.map(x=>()=>rss(...x)),...CHANNELS.map(x=>()=>channel(...x))];
   // Limit simultaneous feed requests to avoid exceeding Worker connection limits.
   const results=[];
   for(let i=0;i<tasks.length;i+=5)results.push(...await Promise.all(tasks.slice(i,i+5).map(run=>run())));
-  const fresh=results.flat().filter(x=>x.stamp>=now-4500&&x.stamp<=now+300&&/^https?:\/\//.test(x.link));
+  const fresh=results.flat().filter(x=>x.title.length<=1600&&x.body.length<=12000&&x.stamp>=now-4500&&x.stamp<=now+300&&/^https?:\/\//.test(x.link));
   const domestic=fresh.filter(x=>!x.lang||x.lang==="fa");
   const foreign=fresh.filter(x=>x.lang&&x.lang!=="fa");
-  const translationStats={foreign_received:foreign.length,translated:0,translation_failed:0,corroborated:0,unverified:0};
+  const translationStats={quota_skipped:0,foreign_received:foreign.length,translated:0,translation_failed:0,corroborated:0,unverified:0};
   const translated=await prepareForeign(this.env,this.ctx.storage,foreign,translationStats);
   const pool=[...domestic,...translated];
-  for(const x of translated){x.corroboration=compareCoverage(x,pool);if(x.corroboration.length)translationStats.corroborated++;translationStats.unverified++;}
-  const ranked=pool.map(x=>({...x,points:score(x.title,x.body)})).filter(x=>x.points>=7).sort((a,b)=>b.points-a.points||b.stamp-a.stamp);
-  const stats={...translationStats,sources:results.map(x=>x.length),source_counts:[...FEEDS,...CHANNELS].map((x,i)=>({name:x[0],type:i<FEEDS.length?"rss":"channel",count:results[i]?.length??0})),fetched:results.flat().length,fresh:fresh.length,qualified:ranked.length,duplicates:0,filtered:0,urgent_hold:0};
+  for(const x of translated){x.corroboration=compareCoverage(x,pool);x.groups=coverageGroups(x,pool);if(x.corroboration.length)translationStats.corroborated++;translationStats.unverified++;}
+  const candidates=pool.filter(x=>!x.foreign||!conflict(x,pool));
+  const ranked=candidates.map(x=>({...x,points:score(x.title,x.body)})).filter(x=>x.points>=7).sort((a,b)=>Number(immediate(b))-Number(immediate(a))||b.points-a.points||b.stamp-a.stamp);
+  const stats={conflicts:pool.length-candidates.length,...translationStats,sources:results.map(x=>x.length),source_counts:[...FEEDS,...CHANNELS].map((x,i)=>({name:x[0],type:i<FEEDS.length?"rss":"channel",count:results[i]?.length??0,error:results[i]?.error||null})),fetched:results.flat().length,fresh:fresh.length,qualified:ranked.length,duplicates:0,filtered:0,urgent_hold:0};
   await this.ctx.storage.put("cycle_status",{at:new Date().toISOString(),stage:"ranked",...stats});
   let published=0,attempted=0;
-  stats.destination_count=destinations(this.env).length;
+  await this.count({fetched:stats.fetched,translated:translationStats.newTranslations||0,translation_failed:stats.translation_failed});
+  stats.destination_count=channels.length;
   stats.delivery_success=0;stats.delivery_failed=0;
   for(const x of ranked){
-   if(attempted>=5||!trialOpen())break;
-   if(Date.now()/1000-(state.urgent_at??0)<900&&x.points<14){stats.urgent_hold++;continue;}
+   if(attempted>=5||!trialOpen()||await db.get("paused"))break;
+   if(Date.now()/1000-(state.urgent_at??0)<900&&!immediate(x)){stats.urgent_hold++;continue;}
    const sig=words(x.title);
    if(recent.some(y=>similar(sig,new Set(y.words)))){stats.duplicates++;continue;}
-   const msg=x.foreign?foreignFormat(x):format(x.title,x.body);if(!msg){stats.filtered++;continue;}
+   let msg=x.foreign?foreignFormat(x):format(x.title,x.body);
+   if(msg&&!x.foreign&&/ادعا کرد|گزارش تأییدنشده|منابع آگاه|تایید نشده|تأیید نشده/.test(msg)){
+    if(conflict(x,pool)){stats.filtered++;continue;}
+    msg=msg.replace(/^🔘/u,"🔘به گزارش "+x.name+"، ").replace("\n@Rasadefori","\n⭐ تایید نشده\n@Rasadefori");
+   }if(!msg){stats.filtered++;continue;}
    const keys=await Promise.all([sha(x.link),sha(x.title.replaceAll("ي","ی").replaceAll("ك","ک").toLowerCase().replace(/[^\p{L}\p{N}_]/gu,"")),sha(norm(x.title))]);
    if(keys.some(k=>known.has(k))){stats.duplicates++;continue;}
-   if(!trialOpen())break;
+   if(Date.now()/1000-x.stamp>4500)continue;
+   if(!trialOpen()||!await this.slot())break;
    // Reserve before sending: on uncertain network outcome, prefer no duplicate.
    for(const k of keys)known.add(k);
    recent.push({at:Date.now()/1000,words:[...sig]});
-   state={keys:[...known].slice(-6000),recent:recent.slice(-350),urgent_at:x.points>=14?Date.now()/1000:state.urgent_at??0};
-   await this.ctx.storage.put("state",state);
+   state={keys:[...known].slice(-6000),recent:recent.slice(-350),urgent_at:state.urgent_at??0};
+   await saveState(db,state);
    attempted++;
-   const delivery=await sendToChannels(this.env,msg,x.media,needsWatermark(x));
+   const delivery=await this.dispatch(channels,msg,x);
    const ok=delivery.filter(d=>d.ok);
    stats.delivery_success+=ok.length;stats.delivery_failed+=delivery.length-ok.length;
    if(ok.length){
     published++;
+    if(immediate(x)){state.urgent_at=Date.now()/1000;await saveState(db,state);}
     await this.ctx.storage.put("last_delivery",{at:new Date().toISOString(),kind:ok[0].kind,channels_succeeded:ok.length,channels_failed:delivery.length-ok.length});
     await this.ctx.storage.put("latest_news",msg);
     console.log("Published priority",x.points,"successful destinations",ok.length);
@@ -354,8 +526,8 @@ export class NewsEngine extends DurableObject {
   return {status:"ok",published,attempted,...stats};
  }
 }
-export {destinations,sendToChannels,needsWatermark,watermarkPhoto,trialOpen,score,format,foreignFormat,compareCoverage,translatePart,isPersian,rssMedia,telegramMedia,mediaList,send,memberStatus,memberReply,handlePrivateUpdate};
+export {coverageGroups,rss,saveState,conflict,immediate,destinations,sendToChannels,needsWatermark,watermarkPhoto,trialOpen,score,format,foreignFormat,compareCoverage,translatePart,isPersian,rssMedia,telegramMedia,mediaList,send,memberStatus,memberReply,handlePrivateUpdate};
 export default {
- async scheduled(controller,env,ctx){ctx.waitUntil((async()=>{const r=await env.NEWS_ENGINE.get(env.NEWS_ENGINE.idFromName("primary")).fetch("https://internal/run");if(!r.ok)throw Error("News cycle failed");console.log(await r.text());})());ctx.waitUntil((async()=>{try{const r=await env.NEWS_ENGINE.get(env.NEWS_ENGINE.idFromName("membership")).fetch("https://internal/members");console.log("Membership cycle",await r.text());}catch{console.log("Membership cycle unavailable");}})());},
- async fetch(request,env){if(new URL(request.url).pathname==="/status"){try{const r=await env.NEWS_ENGINE.get(env.NEWS_ENGINE.idFromName("primary")).fetch("https://internal/status");return new Response(r.body,{status:r.status,headers:{"Content-Type":"application/json","Cache-Control":"no-store"}});}catch{return Response.json({status:"diagnostic_unavailable"},{status:503});}}return Response.json({service:"Rasadefori",schedule:"every minute",max_per_cycle:5,multi_channel:true,max_channels:5,configured_channels:destinations(env).length,publication_until:TRIAL_END,publication_window:trialOpen()?"open":"ended",max_video_mb:50,foreign_translation:"fa",foreign_photo_watermark:"@rasadefori",foreign_verification:"corroboration_check_unverified_label",media:["photo","video"],media_fallback:"text",membership_required:true});}
+ async scheduled(controller,env,ctx){ctx.waitUntil((async()=>{const r=await env.NEWS_ENGINE.get(env.NEWS_ENGINE.idFromName("primary")).fetch("https://internal/run");if(!r.ok)throw Error("News cycle failed");console.log("News cycle",r.status);})());ctx.waitUntil((async()=>{try{const r=await env.NEWS_ENGINE.get(env.NEWS_ENGINE.idFromName("membership")).fetch("https://internal/members");console.log("Membership cycle",await r.text());}catch{console.log("Membership cycle unavailable");}})());},
+ async fetch(request,env){if(new URL(request.url).pathname.startsWith("/admin"))return admin(request,env);if(new URL(request.url).pathname==="/status"){try{const r=await env.NEWS_ENGINE.get(env.NEWS_ENGINE.idFromName("primary")).fetch("https://internal/status");return new Response(r.body,{status:r.status,headers:{"Content-Type":"application/json","Cache-Control":"no-store"}});}catch{return Response.json({status:"diagnostic_unavailable"},{status:503});}}return Response.json({version:VERSION,service:"Rasadefori",schedule:"every minute",max_per_cycle:5,multi_channel:true,max_channels:5,configured_channels:destinations(env).length,publication_until:TRIAL_END,publication_window:trialOpen()?"open":"ended",max_video_mb:50,foreign_translation:"fa",foreign_photo_watermark:"@rasadefori",foreign_verification:"corroboration_check_unverified_label",media:["photo","video"],media_fallback:"text",membership_required:true});}
 };

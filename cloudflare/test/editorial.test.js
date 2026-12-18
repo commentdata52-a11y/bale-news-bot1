@@ -2,10 +2,14 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 // Test the actual editorial code without the Cloudflare-only module or network.
+import {readMedia,charge} from "../src/delivery.js";
+import {admin} from "../src/dashboard.js";
+const jpg=new Uint8Array([255,216,255,224,0,16,74,70,73,70,0,1,1,255,217]);
 const source=(await readFile(new URL("../src/worker.js",import.meta.url),"utf8"))
+ .replaceAll('from "./','from "'+new URL("../src/",import.meta.url).href)
  .replace('import { DurableObject } from "cloudflare:workers";','class DurableObject {}')
  .replace('import { XMLParser } from "fast-xml-parser";','class XMLParser {}');
-const {destinations,sendToChannels,needsWatermark,trialOpen,score,format,foreignFormat,compareCoverage,translatePart,isPersian,rssMedia,telegramMedia,mediaList,send,memberStatus,memberReply,handlePrivateUpdate}=await import("data:text/javascript;base64,"+Buffer.from(source).toString("base64"));
+const {coverageGroups,NewsEngine,conflict,saveState,destinations,sendToChannels,needsWatermark,trialOpen,score,format,foreignFormat,compareCoverage,translatePart,isPersian,rssMedia,telegramMedia,mediaList,send,memberStatus,memberReply,handlePrivateUpdate}=await import("data:text/javascript;base64,"+Buffer.from(source).toString("base64"));
 test("editorial exclusions and priority",()=>{
  assert.equal(score("تعطیلی مدارس به دلیل بارش برف",""),0);
  assert.equal(score("تیم ملی فوتبال ایران",""),0);
@@ -16,7 +20,7 @@ test("approved format, no hashtags or publisher footer",()=>{
  const out=format("مقام مسئول هشدار داد افزایش حملات سایبری می‌تواند دسترسی مردم به حساب‌های بانکی را مختل کند.","این اختلال ممکن است در هفته‌های آینده رخ دهد. برداشت پول نقد نیز ممکن است با محدودیت مواجه شود.");
  assert.ok(out.startsWith("🔘مقام مسئول هشدار داد *افزایش"));
  assert.ok(out.includes("برداشت پول نقد"));
- assert.equal(out.split("\n").length,2);
+ assert.ok(out.includes("\n▪️"));
  assert.ok(out.endsWith("@Rasadefori"));
  assert.ok(!out.includes("#"));
  assert.equal(format("رویترز اعلام کرد مذاکرات آغاز شده است",""),"");
@@ -34,15 +38,22 @@ test("media captions, explicit rejection fallback, no ambiguous retry",async()=>
  const old=globalThis.fetch,calls=[];
  const env={BALE_TOKEN:"test-only",BALE_CHAT_ID:"@test"};
  try{
-  globalThis.fetch=async(url,opt)=>{calls.push([url.split("/").pop(),JSON.parse(opt.body)]);return Response.json({ok:true});};
+  let mode="accept";
+  globalThis.fetch=async(url,opt)=>{
+   if(url.includes("example.org"))return url.endsWith("mp4")?new Response(new Uint8Array([0,0,0,16,102,116,121,112,105,115,111,109,0,0,0,0])):new Response(jpg);
+   calls.push([url.split("/").pop(),opt.body]);
+   if(mode==="timeout")throw Error("timeout");
+   if(mode==="reject"&&calls.length===1)return Response.json({ok:false,error_code:400},{status:400});
+   return Response.json({ok:true});
+  };
   assert.equal(await send(env,"caption",[{kind:"video",url:"https://news.example.org/v.mp4"}]),"video");
-  assert.deepEqual(calls[0],["sendVideo",{chat_id:"@test",video:"https://news.example.org/v.mp4",caption:"caption"}]);
-  calls.length=0;
-  globalThis.fetch=async(url,opt)=>{calls.push(url.split("/").pop());return calls.length===1?Response.json({ok:false,error_code:400},{status:400}):Response.json({ok:true});};
+  assert.equal(calls[0][0],"sendVideo");
+  assert.equal(calls[0][1].get("caption"),"caption");
+  assert.equal(calls[0][1].get("video").size,16);
+  calls.length=0;mode="reject";
   assert.equal(await send(env,"caption",[{kind:"photo",url:"https://news.example.org/p.jpg"}]),"text");
-  assert.deepEqual(calls,["sendPhoto","sendMessage"]);
-  calls.length=0;
-  globalThis.fetch=async(url)=>{calls.push(url.split("/").pop());throw Error("timeout");};
+  assert.deepEqual(calls.map(c=>c[0]),["sendPhoto","sendMessage"]);
+  calls.length=0;mode="timeout";
   await assert.rejects(send(env,"caption",[{kind:"photo",url:"https://news.example.org/p.jpg"}]));
   assert.equal(calls.length,1);
  }finally{globalThis.fetch=old;}
@@ -108,12 +119,12 @@ test("watermark only for translated reports without matching monitored coverage"
 });
 test("watermarked photo is uploaded with original caption; missing binding falls back to text",async()=>{
  const old=globalThis.fetch,calls=[],overlays=[];
- const chain={transform:()=>chain,draw:(text,options)=>{overlays.push([text,options]);return chain;},output:async()=>({response:()=>new Response(new Uint8Array([1,2,3]),{headers:{"Content-Type":"image/jpeg"}})})};
+ const chain={transform:()=>chain,draw:(text,options)=>{overlays.push([text,options]);return chain;},output:async()=>({response:()=>new Response(jpg,{headers:{"Content-Type":"image/jpeg"}})})};
  const env={BALE_TOKEN:"test-only",BALE_CHAT_ID:"@test",IMAGES:{input:()=>chain,text:(s,o)=>({s,o})}};
  try{
   globalThis.fetch=async(url,opt)=>{
    calls.push([url,opt]);
-   if(url==="https://news.example.org/p.jpg")return new Response(new Uint8Array([1,2,3]),{headers:{"Content-Type":"image/jpeg"}});
+   if(url==="https://news.example.org/p.jpg")return new Response(jpg,{headers:{"Content-Type":"image/jpeg"}});
    return Response.json({ok:true});
   };
   assert.equal(await send(env,"caption",[{kind:"photo",url:"https://news.example.org/p.jpg"}],true),"watermarked_photo");
@@ -143,8 +154,82 @@ test("multi-channel delivery continues after a destination fails",async()=>{
   };
   const out=await sendToChannels({BALE_TOKEN:"test-only",BALE_CHAT_ID:"@78900000",BALE_CHAT_IDS:"@badchannel,@goodchannel"},"caption");
   assert.deepEqual(calls,["@78900000","@badchannel","@goodchannel"]);
-  assert.deepEqual(out,[{ok:true,kind:"text"},{ok:false},{ok:true,kind:"text"}]);
+  assert.deepEqual(out.map(d=>d.kind||d.error),["text","bale_403","text"]);
   Date.now=()=>Date.parse("2026-12-20T00:00:00Z");
   assert.deepEqual(await sendToChannels({BALE_TOKEN:"test-only"},"caption"),[]);
  }finally{globalThis.fetch=fetchOld;Date.now=nowOld;}
+});
+function memory(){
+ const map=new Map();
+ return {
+  async get(k){return structuredClone(Array.isArray(k)?new Map(k.map(x=>[x,map.get(x)])):map.get(k))},
+  async put(k,v){for(const [a,b] of typeof k==="string"?[[k,v]]:Object.entries(k)){
+   assert.ok(Buffer.byteLength(JSON.stringify(b))<128*1024);map.set(a,structuredClone(b));
+  }},
+  async delete(k){for(const key of [k].flat())map.delete(key)}
+ };
+}
+test("stream limits even without length, MIME and signature",async()=>{
+ assert.equal(await readMedia(new Response(new Uint8Array(5242881)),"photo"),null);
+ assert.equal(await readMedia(new Response(jpg,{headers:{"content-type":"video/mp4"}}),"photo"),null);
+ assert.equal(await readMedia(new Response(jpg),"video"),null);
+ assert.equal(await readMedia(new Response("error"),"photo"),null);
+ assert.equal((await readMedia(new Response(jpg),"photo")).size,jpg.length);
+});
+test("quota and storage shards",async()=>{
+ const db=memory();
+ assert.ok(await charge(db,"images",1));
+ assert.equal(await charge(db,"images",1),false);
+ await saveState(db,{keys:Array(6000).fill("a".repeat(64)),recent:[]});
+ assert.equal((await db.get("state")).parts,6);
+});
+test("denial blocks overlapping claim",()=>{
+ assert.ok(conflict({title:"آغاز مذاکرات هسته ای ایران و آمریکا در مسقط"},[{title:"وزارت خارجه آغاز مذاکرات هسته ای ایران و آمریکا در مسقط را تکذیب کرد"}]));
+});
+test("admin fail closed, CSRF guard and HTML",async()=>{
+ const url="https://test.example/admin",env={ADMIN_PASSWORD:"a".repeat(32)};
+ assert.equal((await admin(new Request(url),{})).status,503);
+ assert.equal((await admin(new Request(url),env)).status,401);
+ const headers={authorization:"Basic "+btoa("admin:"+env.ADMIN_PASSWORD)};
+ const html=await (await admin(new Request(url,{headers}),env)).text();
+ assert.match(html,/رصد فوری/);
+ new Function(html.split(/<script[^>]*>/)[1].split("</script>")[0]);
+ assert.equal((await admin(new Request(url+"/start",{headers,method:"POST"}),env)).status,403);
+});
+test("test button locked to trial, destination, history and pause",async()=>{
+ const db=memory(),e=new NewsEngine({storage:db},{PUBLISH_ENABLED:"yes",BALE_TOKEN:"mock",BALE_CHAT_IDS:"@secondary"});
+ const run=path=>e.fetch(new Request("https://internal/admin/"+path));
+ const old=Date.now,prev=fetch;let n=0;
+ try{
+  Date.now=()=>Date.parse("2026-12-18T16:30:00Z");
+  globalThis.fetch=async(u,o)=>{n++;assert.equal(JSON.parse(o.body).chat_id,"@78900000");return Response.json({ok:true,result:{message_id:7}})};
+  assert.equal((await (await run("test")).json()).ok,true);
+  assert.equal((await run("test")).status,429);
+  assert.equal((await (await run("data")).json()).history[0].results[0].messageId,"7");
+  await run("stop");assert.equal((await run("test")).status,403);
+  Date.now=()=>Date.parse("2026-12-19T10:45:18Z");
+  assert.equal((await run("start")).status,403);assert.equal(n,1);
+ }finally{Date.now=old;globalThis.fetch=prev}
+});
+test("reprints do not count as independent evidence",()=>{
+ const x={title:"تحریم جدید آمریکا علیه بانک مرکزی ایران",original:"Reuters reports",corroboration:["الف","ب"]};
+ assert.deepEqual(coverageGroups(x,[{title:x.title,name:"الف"},{title:x.title+" اعلام شد",name:"ب",body:"رویترز"}]),{shared:["الف","ب"],unresolved:[]});
+});
+test("rolling limit, urgent hold only after success, and no retry on timeout",async()=>{
+ const old=Date.now,prev=fetch,db=memory(),e=new NewsEngine({storage:db},{PUBLISH_ENABLED:"yes",BALE_TOKEN:"mock"});
+ let time=Date.parse("2026-12-18T16:30:00Z"),calls=0;
+ try{
+  Date.now=()=>time;
+  await db.put("state",{keys:[],recent:[]});
+  for(let i=0;i<5;i++)assert.equal(await e.slot(),true);
+  assert.equal(await e.slot(),false);time+=60001;
+  const post=(id,title)=>'<div data-post="iribnews/'+id+'"><time datetime="'+new Date(time).toISOString()+'"></time><div class="tgme_widget_message_text">'+title+'</div></div>';
+  globalThis.fetch=async u=>{
+   if(u.includes("tapi.bale")){calls++;if(calls===2)throw Error("timeout");return Response.json({ok:true})}
+   return new Response(u.endsWith("/iribnews")?post(1,"وزارت خارجه حمله موشکی به پایگاه نظامی را تایید کرد")+post(2,"بانک مرکزی نرخ ارز و قیمت دلار را اعلام کرد"):"");
+  };
+  const first=await e.cycle();assert.equal(first.published,1);assert.equal(first.urgent_hold,1);
+  time+=900001;assert.equal((await e.cycle()).delivery_failed,1);
+  await e.cycle();assert.equal(calls,2);
+ }finally{Date.now=old;globalThis.fetch=prev}
 });
