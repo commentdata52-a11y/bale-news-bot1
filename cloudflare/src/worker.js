@@ -1,6 +1,6 @@
 import {readMedia,charge,record,historyPage} from "./delivery.js";
 import {admin} from "./dashboard.js";
-const VERSION="rf-20261218-3";
+const VERSION="rf-20261218-4";
 // Cloudflare Workers + SQLite Durable Object. No credentials in source.
 import { DurableObject } from "cloudflare:workers";
 import { XMLParser } from "fast-xml-parser";
@@ -231,7 +231,10 @@ async function prepareMedia(env,media,mark,storage){
 }
 async function baleRequest(env,method,body,receipt){
  if(env.enforceTrial&&!trialOpen())throw Error("expired");
+ receipt.method=method;
+ if(!env.BALE_TOKEN)throw Error("missing_binding");
  const r=await fetch("https://tapi.bale.ai/bot"+env.BALE_TOKEN+"/"+method,{method:"POST",redirect:"error",headers:body instanceof FormData?{}:{"Content-Type":"application/json"},body:body instanceof FormData?body:JSON.stringify(body),signal:AbortSignal.timeout(20000)});
+ receipt.http=r.status;
  let res;try{res=await r.json();}catch{}
  if(r.ok&&res?.ok===true){
   receipt.messageId=String(res.result?.message_id??"").slice(0,30);
@@ -270,7 +273,7 @@ async function sendToChannels(env,text,media=[],mark=false,storage=null,progress
    results.push({...receipt,ok:true,kind});
   }catch(e){
    if(storage&&receipt.retryAfter)await storage.put(key,Date.now()+receipt.retryAfter*1000);
-   results.push({...receipt,ok:false,error:/^(bale_\d+|expired|cooldown|rejected)$/.test(e.message)?e.message:"unknown"});
+   results.push({...receipt,ok:false,error:/^(bale_\d+|expired|cooldown|missing_binding|rejected)$/.test(e.message)?e.message:"unknown"});
   }
   if(progress)await progress(results);
  }
@@ -355,7 +358,13 @@ export class NewsEngine extends DurableObject {
  async fetch(request){
   const url=new URL(request.url),path=url.pathname,db=this.ctx.storage;
   const status=async()=>({version:VERSION,cycle:await db.get("cycle_status")||null,last_delivery:await db.get("last_delivery")||null});
-  if(path==="/status")return Response.json({...await status(),last_complete:await db.get("finished")||null});
+  if(path==="/status"){
+   const [id]=await db.get("history")||[];
+   const last=id?await db.get("post:"+id):null;
+   const outcome=last?{at:last.at,pending:last.pending,results:last.results.map(({ok,kind,error,http,method,rejected,mediaSkipped})=>
+    ({ok,kind,error,http,method,rejected,mediaSkipped}))}:null;
+   return Response.json({...await status(),last_complete:await db.get("finished")||null,last_attempt:outcome});
+  }
   if(path==="/latest")return Response.json({text:await db.get("latest_news")||""});
   if(path==="/admin/data"){
    const page=Math.min(4,Math.max(0,parseInt(url.searchParams.get("page"))||0));
@@ -428,7 +437,7 @@ export class NewsEngine extends DurableObject {
   const event={at:new Date().toISOString(),source:x.name,text,channels,link:x.link,foreign:!!x.foreign,
    groups:x.groups,coverage:x.corroboration||[],test:!!x.test,pending:true,results:[]};
   event.id=await record(db,event);
-  const env={...this.env,BALE_CHAT_ID:channels[0],BALE_CHAT_IDS:channels.slice(1).join(",")};
+  const env={...this.env,BALE_TOKEN:this.env.BALE_TOKEN,IMAGES:this.env.IMAGES,BALE_CHAT_ID:channels[0],BALE_CHAT_IDS:channels.slice(1).join(",")};
   const results=await sendToChannels(env,text,x.media,needsWatermark(x),db,async results=>{
    event.results=results;
    await db.put("post:"+event.id,event);

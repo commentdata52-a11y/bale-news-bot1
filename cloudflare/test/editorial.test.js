@@ -233,3 +233,10 @@ test("rolling limit, urgent hold only after success, and no retry on timeout",as
   await e.cycle();assert.equal(calls,2);
  }finally{Date.now=old;globalThis.fetch=prev}
 });
+test("public diagnostics exclude destinations, text, secrets and IDs",async()=>{
+ const storage=memory(),e=new NewsEngine({storage},{BALE_TOKEN:"private"});
+ await storage.put("history",["private"]);
+ await storage.put("post:private",{at:"now",text:"private",results:[{chat:"private",messageId:"private",http:403,ok:false,error:"bale_403"}]});
+ const result=await (await e.fetch(new Request("https://internal/status"))).text();
+ assert.doesNotMatch(result,/private/);assert.match(result,/bale_403/);
+});
