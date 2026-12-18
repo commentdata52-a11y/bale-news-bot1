@@ -1,6 +1,9 @@
 // Cloudflare Workers + SQLite Durable Object. No credentials in source.
 import { DurableObject } from "cloudflare:workers";
 import { XMLParser } from "fast-xml-parser";
+// Requested 24-hour publication window; cron can remain configured after expiry.
+const TRIAL_END = "2026-12-19T10:45:18Z";
+const trialOpen = (now=Date.now()) => now < Date.parse(TRIAL_END);
 const FEEDS = [
  ["مهر","https://www.mehrnews.com/rss"],["ایسنا","https://www.isna.ir/rss"],
  ["ایرنا","https://www.irna.ir/rss"],["تسنیم","https://www.tasnimnews.ir/fa/rss/feed/0/0/8/1/TopStories"]
@@ -171,6 +174,7 @@ export class NewsEngine extends DurableObject {
  }
  async cycle(){
   if(this.env.PUBLISH_ENABLED!=="yes"||!this.env.BALE_TOKEN)return {status:"disabled",published:0};
+  if(!trialOpen())return {status:"trial_ended",published:0};
   let state=await this.ctx.storage.get("state");
   if(!state){
    // Import previous GitHub deduplication history on first run; fail closed if unavailable.
@@ -186,13 +190,14 @@ export class NewsEngine extends DurableObject {
   const ranked=results.flat().filter(x=>x.stamp>=now-4500&&x.stamp<=now+300&&/^https?:\/\//.test(x.link)).map(x=>({...x,points:score(x.title,x.body)})).filter(x=>x.points>=7).sort((a,b)=>b.points-a.points||b.stamp-a.stamp);
   let published=0;
   for(const x of ranked){
-   if(published>=5)break;
+   if(published>=5||!trialOpen())break;
    if(Date.now()/1000-(state.urgent_at??0)<900&&x.points<14)continue;
    const sig=words(x.title);
    if(recent.some(y=>similar(sig,new Set(y.words))))continue;
    const msg=format(x.title,x.body);if(!msg)continue;
    const keys=await Promise.all([sha(x.link),sha(x.title.replaceAll("ي","ی").replaceAll("ك","ک").toLowerCase().replace(/[^\p{L}\p{N}_]/gu,"")),sha(norm(x.title))]);
    if(keys.some(k=>known.has(k)))continue;
+   if(!trialOpen())break;
    // Reserve before sending: on uncertain network outcome, prefer no duplicate.
    for(const k of keys)known.add(k);
    recent.push({at:Date.now()/1000,words:[...sig]});
@@ -206,8 +211,8 @@ export class NewsEngine extends DurableObject {
   return {status:"ok",published};
  }
 }
-export {score,format,rssMedia,telegramMedia,mediaList,send,memberStatus,memberReply,handlePrivateUpdate};
+export {trialOpen,score,format,rssMedia,telegramMedia,mediaList,send,memberStatus,memberReply,handlePrivateUpdate};
 export default {
  async scheduled(controller,env,ctx){ctx.waitUntil((async()=>{const r=await env.NEWS_ENGINE.get(env.NEWS_ENGINE.idFromName("primary")).fetch("https://internal/run");if(!r.ok)throw Error("News cycle failed");console.log(await r.text());})());ctx.waitUntil((async()=>{try{const r=await env.NEWS_ENGINE.get(env.NEWS_ENGINE.idFromName("membership")).fetch("https://internal/members");console.log("Membership cycle",await r.text());}catch{console.log("Membership cycle unavailable");}})());},
- async fetch(){return Response.json({service:"Rasadefori",schedule:"every minute",max_per_cycle:5,media:["photo","video"],media_fallback:"text",membership_required:true});}
+ async fetch(){return Response.json({service:"Rasadefori",schedule:"every minute",max_per_cycle:5,publication_until:TRIAL_END,publication_window:trialOpen()?"open":"ended",max_video_mb:50,media:["photo","video"],media_fallback:"text",membership_required:true});}
 };
