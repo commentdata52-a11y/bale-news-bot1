@@ -1,0 +1,84 @@
+// Cloudflare Workers + SQLite Durable Object. No credentials in source.
+import { DurableObject } from "cloudflare:workers";
+import { XMLParser } from "fast-xml-parser";
+const FEEDS = [
+ ["مهر","https://www.mehrnews.com/rss"],["ایسنا","https://www.isna.ir/rss"],
+ ["ایرنا","https://www.irna.ir/rss"],["تسنیم","https://www.tasnimnews.ir/fa/rss/feed/0/0/8/1/TopStories"]
+];
+const CHANNELS=[["مهر","mehrnews"],["تسنیم","Tasnimnews"]];
+const TOPICS=["حمله نظامی|حمله موشکی|حمله هوایی|پدافند|آتش بس|جنگ|حمله سایبری|نیروی دریایی|نیروهای مسلح|امنیت ملی|تنگه هرمز|محاصره دریایی","آمریکا|اسرائیل|فلسطین|غزه|لبنان|یمن|روسیه|اوکراین|چین|سازمان ملل|وزیر خارجه|وزارت خارجه|مذاکرات|تحریم|آژانس بین المللی","رئیس جمهور|رهبر انقلاب|رئیس مجلس|مجلس شورای اسلامی|هیئت دولت|هیات دولت|شورای عالی امنیت ملی|سخنگوی دولت|وزیر کشور|انتخابات|استیضاح|رئیس قوه قضاییه","قیمت دلار|نرخ ارز|قیمت بنزین|بنزین|یارانه|کالابرگ|تورم|حقوق کارمندان|حقوق بازنشستگان|حداقل دستمزد|بانک مرکزی|بودجه|صادرات نفت|قطعی برق|قیمت سوخت","تعطیلی مدارس|تعطیلی ادارات|آموزش غیرحضوری|امتحانات|وزارت بهداشت|آلودگی هوا|اینترنت","صداوسیما|رسانه ملی|فضای مجازی|شبکه های اجتماعی"];
+const EXCLUDED="ورزشی|فوتبال|فوتسال|والیبال|بسکتبال|کشتی آزاد|کشتی فرنگی|تیم ملی|لیگ برتر|جام جهانی|المپیک|پرسپولیس|باشگاه استقلال|قهرمانی جهان|تنیس|کاراته|تکواندو|حوادث|تصادف|سانحه رانندگی|سانحه هوایی|آتش سوزی|غرق شد|غرق شدن|قتل|سرقت|نزاع|مسمومیت|سقوط خودرو|ریزش ساختمان|آواربرداری|حادثه رانندگی|حادثه کار|هواشناسی|بارش|بارندگی|برودت هوا|کاهش دما|افزایش دما|وزش باد|کولاک|یخبندان|زلزله|زمین لرزه|سیلاب|سیل|طوفان|توفان|گرد و غبار|مه گرفتگی|سامانه بارشی|هشدار جوی";
+const REJECT="تبلیغات|رپورتاژ|خرید اینترنتی|فروش ویژه|فال روزانه|آشپزی|طرز تهیه|معرفی کتاب|جدول پخش|گزارش تصویری|افتتاح نمایشگاه|نشست تخصصی|تجلیل از|پیام تبریک|آگهی استخدام|پیام تسلیت|روابط عمومی شرکت|مراسم افتتاحیه";
+const URGENT="حمله موشکی|حمله هوایی|حمله نظامی|حمله سایبری|آتش بس|وضعیت اضطراری|تعطیلی مدارس|تعطیلی ادارات|قطع سراسری|محاصره دریایی";
+const ACTIONS="اعلام شد|تصویب شد|ابلاغ شد|آغاز شد|تایید کرد|تکذیب کرد|لغو شد|متوقف شد|افزایش یافت|کاهش یافت|خبر داد|اعلام کرد|تصویب کرد|هشدار داد|دستور داد";
+const UNCERTAIN="احتمال|گمانه زنی|شایعه|تحلیل|پیش بینی|تکذیب|اگر|در صورت|ادعا";
+const PUBLISHER=/خبرگزاری|رویترز|آسوشیتد\s*پرس|فرانس\s*پرس|ایرنا|ایسنا|ایلنا|تسنیم|خبرآنلاین|بلومبرگ|فاکس نیوز|بی‌بی‌سی|سی‌ان‌ان|فارس\s*(?:نوشت|گزارش|خبر داد)|مهر\s*(?:نوشت|گزارش|خبر داد)|به\s*(?:نقل|گزارش)\s*از/u;
+const BOILER=/^(?:به\s*(?:گزارش|نقل\s*از)\s*(?:خبرگزاری\s*)?(?:مهر|فارس|ایرنا|ایسنا|تسنیم|ایلنا)\s*[:،,]\s*|(?:گروه\s*\S+\s*)?خبرگزاری\s*(?:مهر|فارس|ایرنا|ایسنا|تسنیم|ایلنا)\s*[-–—:،]\s*)/u;
+const STOP=new Set("از به در با برای که و را این آن یک نیز شد است شده می های خبر داد گفت کرد اعلام بر تا یا خود پس درباره هم".split(" "));
+const norm=s=>String(s??"").replaceAll("ي","ی").replaceAll("ك","ک").replace(/[أآ]/gu,"ا").replace(/[\u064b-\u065f\u200c\u200d]/gu," ").replace(/[^\p{L}\p{N}_\s]/gu," ").toLowerCase().trim().replace(/\s+/g," ");
+const terms=s=>s.split("|").map(norm);
+const has=(s,t)=>(" "+s+" ").includes(" "+t+" ");
+const any=(s,t)=>t.some(x=>has(s,x));
+const exclude=terms(EXCLUDED), reject=terms(REJECT), urgent=terms(URGENT), actions=terms(ACTIONS), uncertain=terms(UNCERTAIN), topics=TOPICS.map(terms);
+const words=s=>new Set(norm(s).split(" ").filter(w=>w.length>2&&!STOP.has(w)));
+const overlap=(a,b)=>{let n=0;for(const w of a)if(b.has(w))n++;return n;};
+const similar=(a,b)=>overlap(a,b)>=4&&overlap(a,b)/Math.max(1,Math.min(a.size,b.size))>=.78;
+function entity(s){return String(s??"").replace(/&(?:#(\d+)|#x([\da-f]+)|amp|lt|gt|quot|apos|nbsp);/gi,(m,d,h)=>{if(d||h){try{return String.fromCodePoint(d?Number(d):parseInt(h,16));}catch{return "";}}return ({"&amp;":"&","&lt;":"<","&gt;":">","&quot;":'"',"&apos;":"'","&nbsp;":" "})[m.toLowerCase()]??m;});}
+function clean(s){return entity(String(s??"").replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g,"$1").replace(/<br\s*\/?>|<\/p>/gi,"\n").replace(/<[^>]*>/g," ")).trim();}
+function plain(s){return clean(s).replace(/https?:\/\/\S+|(?:^|\s)@[\w_]+|#[\p{L}\p{N}_\u200c]+/gu," ").replace(/^[\s🔘▪️🔴🔹🔸📌]+/u,"").replace(/[*ـ\x60]/gu,"").replace(/\s+/g," ").trim().replace(BOILER,"").trim();}
+function score(title,body){const h=norm(title),w=norm(title+" "+body);if(any(w,exclude)||any(h,reject))return 0;const scores=topics.map(t=>t.reduce((n,x)=>n+(has(h,x)?4:0)+(has(w,x)?1:0),0)).filter(Boolean).sort((a,b)=>b-a);if(!scores.length)return 0;let p=Math.min(9,scores[0])+Math.min(3,scores.length-1)+(any(w,actions)?2:0);if(any(h,urgent)&&!any(h,uncertain))p+=9;else if(any(h,uncertain))p-=2;return p;}
+function sentences(s){return String(s??"").split(/(?<=[.!؟؛])\s+|\n+/u).map(plain).filter(Boolean);}
+function highlight(s){const m=/(?:هشدار داد|اعلام کرد|خبر داد|تاکید کرد|تأکید کرد|تصریح کرد|توضیح داد|گفت|نوشت|افزود|اظهار کرد|ادعا کرد|تایید کرد|تأیید کرد|تکذیب کرد|گزارش داد)(?:\s*[:：،]\s*|\s+)(?:که\s+)?/u.exec(s);let pre="",core=s;if(m&&m.index>=3&&m.index<=180&&s.slice(m.index+m[0].length).trim().length>=18){pre=s.slice(0,m.index+m[0].length).trim()+" ";core=s.slice(m.index+m[0].length).trim();}const end=/[.؟!؛]$/u.test(core)?core.slice(-1):"";if(end)core=core.slice(0,-1);return pre+"*"+core.trim()+"*"+end;}
+function format(title,body){title=plain(title);if(!title||PUBLISHER.test(title)||any(norm(title+" "+body),exclude))return "";if(title.length>750)title=sentences(title).find(x=>x.length>=18&&x.length<=750&&!PUBLISHER.test(x))||"";if(!title)return "";let used=words(title),details=[];for(const c of sentences(body)){if(c.length<18||c.length>520||PUBLISHER.test(c)||norm(title).includes(norm(c)))continue;let cw=words(c);if(!details.length&&used.size>=4&&overlap(cw,used)/used.size>=.85&&c.length>title.length+20){title=c;used=cw;continue;}if(cw.size-overlap(cw,used)<3||details.some(x=>similar(cw,words(x))))continue;if(title.length+details.join(" ").length+c.length+3>750)continue;details.push(c);for(const w of cw)used.add(w);if(details.length>=3)break;}let out=highlight(title);if(details.length)out+=(/[.؟!؛:]$/u.test(title)?" ":". ")+details.join(" ");if(!/[.؟!؛]$/u.test(out))out+=".";return "🔘"+out+"\n@Rasadefori";}
+const parser=new XMLParser({ignoreAttributes:false,parseTagValue:false,processEntities:false});
+const arr=x=>Array.isArray(x)?x:x?[x]:[];
+const val=x=>typeof x==="object"&&x!==null?String(x["#text"]??x["@_href"]??""):String(x??"");
+async function fetchText(url){const r=await fetch(url,{headers:{"User-Agent":"RasadeforiNews/1.0"},signal:AbortSignal.timeout(10000)});if(!r.ok)throw Error("HTTP "+r.status);const s=await r.text();if(s.length>1500000)throw Error("Feed too large");return s;}
+async function rss(name,url){try{const doc=parser.parse(await fetchText(url));const entries=arr(doc?.rss?.channel?.item??doc?.feed?.entry);return entries.slice(0,35).map(e=>({title:clean(val(e.title)),body:clean(val(e.description??e.summary??e["content:encoded"]??e.content)),link:val(arr(e.link)[0]),stamp:Date.parse(val(e.pubDate??e.published??e.updated))/1000,name}));}catch{console.log("RSS unavailable:",name);return [];}}
+async function channel(name,id){try{const html=await fetchText("https://t.me/s/"+id);const blocks=html.split(/<div\b(?=[^>]*\bdata-post=")[^>]*>/gi);const ids=[...html.matchAll(/<div\b(?=[^>]*\bdata-post=")[^>]*\bdata-post="([^"]+)"[^>]*>/gi)];const result=[];for(let i=1;i<blocks.length;i++){const post=ids[i-1]?.[1]??"";if(!post.toLowerCase().startsWith(id.toLowerCase()+"/"))continue;const chunk=blocks[i];const date=chunk.match(/<time\b[^>]*datetime="([^"]+)"/i)?.[1];const text=chunk.match(/<div\b[^>]*class="[^"]*\btgme_widget_message_text\b[^"]*"[^>]*>([\s\S]*?)<\/div>/i)?.[1];if(!date||!text)continue;const lines=clean(text).split("\n").map(x=>x.trim()).filter(x=>x&&!/^[@#]|^https?:/u.test(x));if(lines[0])result.push({title:lines[0],body:lines.slice(1).join("\n"),link:"https://t.me/"+post,stamp:Date.parse(date)/1000,name});}return result.slice(-25);}catch{console.log("Public channel unavailable:",name);return [];}}
+async function sha(s){return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s))),x=>x.toString(16).padStart(2,"0")).join("");}
+async function send(env,text){const r=await fetch("https://tapi.bale.ai/bot"+env.BALE_TOKEN+"/sendMessage",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({chat_id:env.BALE_CHAT_ID||"@78900000",text}),signal:AbortSignal.timeout(15000)});let res;try{res=await r.json();}catch{}if(!r.ok||!res?.ok)throw Error("Bale rejected message: "+r.status);}
+export class NewsEngine extends DurableObject {
+ constructor(ctx,env){super(ctx,env);this.ctx=ctx;this.env=env;this.running=false;}
+ async fetch(){if(this.running)return new Response("Already running");this.running=true;try{return Response.json(await this.cycle());}catch(e){console.log("Cycle failed:",String(e?.message??"unknown"));return Response.json({status:"error"},{status:500});}finally{this.running=false;}}
+ async cycle(){
+  if(this.env.PUBLISH_ENABLED!=="yes"||!this.env.BALE_TOKEN)return {status:"disabled",published:0};
+  let state=await this.ctx.storage.get("state");
+  if(!state){
+   // Import previous GitHub deduplication history on first run; fail closed if unavailable.
+   const r=await fetch("https://raw.githubusercontent.com/commentdata52-a11y/bale-news-bot1/main/sent.json",{cache:"no-store"});
+   if(!r.ok)throw Error("Previous history unavailable; do not publish until migration succeeds.");
+   state=await r.json();if(Array.isArray(state))state={keys:state,recent:[],urgent_at:0};
+   await this.ctx.storage.put("state",state);
+  }
+  const now=Date.now()/1000;
+  let recent=(state.recent??[]).filter(x=>x.at>=now-43200);
+  const known=new Set(state.keys??[]);
+  const results=await Promise.all([...FEEDS.map(x=>rss(...x)),...CHANNELS.map(x=>channel(...x))]);
+  const ranked=results.flat().filter(x=>x.stamp>=now-4500&&x.stamp<=now+300&&/^https?:\/\//.test(x.link)).map(x=>({...x,points:score(x.title,x.body)})).filter(x=>x.points>=7).sort((a,b)=>b.points-a.points||b.stamp-a.stamp);
+  let published=0;
+  for(const x of ranked){
+   if(published>=5)break;
+   if(Date.now()/1000-(state.urgent_at??0)<900&&x.points<14)continue;
+   const sig=words(x.title);
+   if(recent.some(y=>similar(sig,new Set(y.words))))continue;
+   const msg=format(x.title,x.body);if(!msg)continue;
+   const keys=await Promise.all([sha(x.link),sha(x.title.replaceAll("ي","ی").replaceAll("ك","ک").toLowerCase().replace(/[^\p{L}\p{N}_]/gu,"")),sha(norm(x.title))]);
+   if(keys.some(k=>known.has(k)))continue;
+   // Reserve before sending: on uncertain network outcome, prefer no duplicate.
+   for(const k of keys)known.add(k);
+   recent.push({at:Date.now()/1000,words:[...sig]});
+   state={keys:[...known].slice(-6000),recent:recent.slice(-350),urgent_at:x.points>=14?Date.now()/1000:state.urgent_at??0};
+   await this.ctx.storage.put("state",state);
+   await send(this.env,msg);
+   published++;
+   console.log("Published priority",x.points);
+  }
+  return {status:"ok",published};
+ }
+}
+export {score,format};
+export default {
+ async scheduled(controller,env,ctx){ctx.waitUntil((async()=>{const r=await env.NEWS_ENGINE.get(env.NEWS_ENGINE.idFromName("primary")).fetch("https://internal/run");if(!r.ok)throw Error("News cycle failed");console.log(await r.text());})());},
+ async fetch(){return Response.json({service:"Rasadefori",schedule:"every minute",max_per_cycle:5});}
+};
