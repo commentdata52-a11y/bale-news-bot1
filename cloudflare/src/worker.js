@@ -160,8 +160,26 @@ async function prepareForeign(env,storage,items,stats){
  stats.translated=output.length;
  return output;
 }
+function needsWatermark(x){return x?.foreign===true&&Array.isArray(x.corroboration)&&x.corroboration.length===0;}
+async function watermarkPhoto(env,url){
+ if(!env.IMAGES||!mediaURL(url,url))return null;
+ try{
+  const r=await fetch(url,{redirect:"error",signal:AbortSignal.timeout(10000)});
+  if(!r.ok||!r.body||!/^image\/(?:jpeg|png|webp)$/i.test((r.headers.get("content-type")||"").split(";")[0]))return null;
+  if(Number(r.headers.get("content-length")||0)>5*1024*1024)return null;
+  const data=await r.blob();if(!data.size||data.size>5*1024*1024)return null;
+  const label="@rasadefori";
+  // A small high-contrast signature: navy shadow, warm cream text, no cropping.
+  const out=await env.IMAGES.input(data.stream()).transform({width:1080,fit:"scale-down"})
+    .draw(env.IMAGES.text(label,{color:"#082e43",size:30}),{bottom:15,right:17,opacity:0.95})
+    .draw(env.IMAGES.text(label,{color:"#ffe1a0",size:30}),{bottom:17,right:19})
+    .output({format:"image/jpeg",quality:86});
+  const result=await out.response().blob();
+  return result.size>0&&result.size<=5*1024*1024?result:null;
+ }catch{return null;}
+}
 async function baleRequest(env,method,body){
- const r=await fetch("https://tapi.bale.ai/bot"+env.BALE_TOKEN+"/"+method,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),signal:AbortSignal.timeout(20000)});
+ const r=await fetch("https://tapi.bale.ai/bot"+env.BALE_TOKEN+"/"+method,{method:"POST",headers:body instanceof FormData?{}:{"Content-Type":"application/json"},body:body instanceof FormData?body:JSON.stringify(body),signal:AbortSignal.timeout(20000)});
  let res;try{res=await r.json();}catch{}
  if(r.ok&&res?.ok)return true;
  // A definite rejection permits fallback; uncertain delivery must never be retried.
@@ -169,11 +187,18 @@ async function baleRequest(env,method,body){
  if(r.ok&&res?.ok===false&&[400,413,415,422].includes(Number(res.error_code)))return false;
  throw Error("Bale request not confirmed: "+r.status);
 }
-async function send(env,text,media=[]){
+async function send(env,text,media=[],mark=false){
  const chat_id=env.BALE_CHAT_ID||"@78900000";
  // Keep the approved text and footer unchanged as the caption.
  for(const m of media.slice(0,2)){
   const field=m.kind==="video"?"video":"photo";
+  if(mark&&field==="photo"){
+   const image=await watermarkPhoto(env,m.url);
+   if(!image){console.log("Watermark unavailable; skip unmarked photo");continue;}
+   const form=new FormData();form.append("chat_id",String(chat_id));form.append("from_chat_id",String(chat_id));form.append("caption",text);form.append("photo",image,"rasadefori.jpg");
+   if(await baleRequest(env,"sendPhoto",form))return "watermarked_photo";
+   continue;
+  }
   const body={chat_id,[field]:m.url,caption:text};
   if(field==="photo")body.from_chat_id=chat_id;
   if(await baleRequest(env,field==="video"?"sendVideo":"sendPhoto",body))return field;
@@ -290,7 +315,7 @@ export class NewsEngine extends DurableObject {
    recent.push({at:Date.now()/1000,words:[...sig]});
    state={keys:[...known].slice(-6000),recent:recent.slice(-350),urgent_at:x.points>=14?Date.now()/1000:state.urgent_at??0};
    await this.ctx.storage.put("state",state);
-   const kind=await send(this.env,msg,x.media);
+   const kind=await send(this.env,msg,x.media,needsWatermark(x));
    published++;
    await this.ctx.storage.put("last_delivery",{at:new Date().toISOString(),kind});
    await this.ctx.storage.put("latest_news",msg);
@@ -299,8 +324,8 @@ export class NewsEngine extends DurableObject {
   return {status:"ok",published,...stats};
  }
 }
-export {trialOpen,score,format,foreignFormat,compareCoverage,translatePart,isPersian,rssMedia,telegramMedia,mediaList,send,memberStatus,memberReply,handlePrivateUpdate};
+export {needsWatermark,watermarkPhoto,trialOpen,score,format,foreignFormat,compareCoverage,translatePart,isPersian,rssMedia,telegramMedia,mediaList,send,memberStatus,memberReply,handlePrivateUpdate};
 export default {
  async scheduled(controller,env,ctx){ctx.waitUntil((async()=>{const r=await env.NEWS_ENGINE.get(env.NEWS_ENGINE.idFromName("primary")).fetch("https://internal/run");if(!r.ok)throw Error("News cycle failed");console.log(await r.text());})());ctx.waitUntil((async()=>{try{const r=await env.NEWS_ENGINE.get(env.NEWS_ENGINE.idFromName("membership")).fetch("https://internal/members");console.log("Membership cycle",await r.text());}catch{console.log("Membership cycle unavailable");}})());},
- async fetch(request,env){if(new URL(request.url).pathname==="/status"){try{const r=await env.NEWS_ENGINE.get(env.NEWS_ENGINE.idFromName("primary")).fetch("https://internal/status");return new Response(r.body,{status:r.status,headers:{"Content-Type":"application/json","Cache-Control":"no-store"}});}catch{return Response.json({status:"diagnostic_unavailable"},{status:503});}}return Response.json({service:"Rasadefori",schedule:"every minute",max_per_cycle:5,publication_until:TRIAL_END,publication_window:trialOpen()?"open":"ended",max_video_mb:50,foreign_translation:"fa",foreign_verification:"corroboration_check_unverified_label",media:["photo","video"],media_fallback:"text",membership_required:true});}
+ async fetch(request,env){if(new URL(request.url).pathname==="/status"){try{const r=await env.NEWS_ENGINE.get(env.NEWS_ENGINE.idFromName("primary")).fetch("https://internal/status");return new Response(r.body,{status:r.status,headers:{"Content-Type":"application/json","Cache-Control":"no-store"}});}catch{return Response.json({status:"diagnostic_unavailable"},{status:503});}}return Response.json({service:"Rasadefori",schedule:"every minute",max_per_cycle:5,publication_until:TRIAL_END,publication_window:trialOpen()?"open":"ended",max_video_mb:50,foreign_translation:"fa",foreign_photo_watermark:"@rasadefori",foreign_verification:"corroboration_check_unverified_label",media:["photo","video"],media_fallback:"text",membership_required:true});}
 };
